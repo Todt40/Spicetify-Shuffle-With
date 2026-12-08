@@ -1,0 +1,34 @@
+name: release
+
+# Push a tag like v2.0.0 -> tests run, the zip is built and attached to a new GitHub release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+
+      - name: Tag must match the version in the code
+        run: |
+          if [ "v$(cat dist/VERSION)" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match version v$(cat dist/VERSION) in src/shuffle-with.js" >&2
+            exit 1
+          fi
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.zip --title "Shuffle With $GITHUB_REF_NAME" --generate-notes

@@ -7,8 +7,9 @@
   "scripts": {
     "check": "node --check src/shuffle-with.js",
     "test": "node --test test/",
-    "install:win": "pwsh -NoProfile -File scripts/install.ps1",
+    "install:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1",
     "install:unix": "sh scripts/install.sh",
-    "upstream": "sh scripts/upstream-api.sh > upstream/shuffle-plus.api.txt"
+    "upstream": "sh scripts/upstream-api.sh > upstream/shuffle-plus.api.txt",
+    "build": "sh scripts/build-release.sh"
   }
 }
