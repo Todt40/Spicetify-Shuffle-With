@@ -1,0 +1,14 @@
+{
+  "name": "spicetify-shuffle-with",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Spicetify extension: shuffle several playlists together into one queue",
+  "license": "MIT",
+  "scripts": {
+    "check": "node --check src/shuffle-with.js",
+    "test": "node --test test/",
+    "install:win": "pwsh -NoProfile -File scripts/install.ps1",
+    "install:unix": "sh scripts/install.sh",
+    "upstream": "sh scripts/upstream-api.sh > upstream/shuffle-plus.api.txt"
+  }
+}

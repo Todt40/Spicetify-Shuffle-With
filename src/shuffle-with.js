@@ -1,0 +1,403 @@
+// NAME: Shuffle With
+// AUTHOR: Todt40
+// VERSION: 2.0.0
+// DESCRIPTION: Right-click a playlist -> "Shuffle with…" -> pick more playlists -> one truly shuffled queue.
+
+(async function shuffleWith() {
+  const LOG = "[shuffle-with]";
+
+  // ---------- Startup ----------
+  // Only wait for the bare minimum. Everything else is probed at runtime (see "Strategies"),
+  // so a renamed internal API degrades to a fallback instead of breaking the extension.
+  // window.Spicetify instead of Spicetify: an undeclared global throws a ReferenceError despite ?.
+  const S = window.Spicetify;
+  if (!S?.ContextMenu || !S?.PopupModal || !S?.URI || !S?.Platform) {
+    shuffleWith.tries = (shuffleWith.tries ?? 0) + 1;
+    if (shuffleWith.tries === 400) console.error(LOG, "Spicetify did not load after 2 minutes, still waiting…");
+    setTimeout(shuffleWith, 300);
+    return;
+  }
+
+  const { URI } = S;
+  const P = S.Platform;
+
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const base62 = (uri) => {
+    const u = URI.fromString(uri);
+    return u._base62Id ?? u.id;
+  };
+  const isPlaylist = (uri) => {
+    try {
+      const type = URI.fromString(uri).type;
+      return type === URI.Type.PLAYLIST || type === URI.Type.PLAYLIST_V2;
+    } catch {
+      return false;
+    }
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // Follows `next` links of the public Web API (used by the last-resort strategies).
+  async function webApiPages(url) {
+    const items = [];
+    while (url) {
+      const res = await S.CosmosAsync.get(url);
+      items.push(...(res?.items ?? []));
+      url = res?.next;
+    }
+    return items;
+  }
+
+  // ---------- Strategies ----------
+  // Every task (load library, load tracks, replace queue) has an ordered list of strategies:
+  // the internal API Shuffle+ uses first, then older internal endpoints, then the public Web API.
+  // The first one that works wins and is remembered in localStorage, so after a Spotify update
+  // the extension finds a working path by itself and keeps using it.
+
+  const STORE = "shuffle-with:strategy:";
+
+  async function runStrategies(task, strategies, ...args) {
+    const remembered = localStorage.getItem(STORE + task);
+    const ordered = [...strategies].sort((a, b) => (b.name === remembered) - (a.name === remembered));
+    const errors = [];
+    for (const s of ordered) {
+      try {
+        const result = await s.run(...args);
+        if (remembered !== s.name) {
+          localStorage.setItem(STORE + task, s.name);
+          console.info(LOG, `${task}: using strategy "${s.name}"`);
+        }
+        return result;
+      } catch (e) {
+        errors.push(`${s.name}: ${e?.message ?? e}`);
+        console.warn(LOG, `${task}: strategy "${s.name}" failed`, e);
+      }
+    }
+    throw new Error(`${task} failed, all strategies broke (${errors.join(" | ")})`);
+  }
+
+  const need = (value, what) => {
+    if (!value) throw new Error(`${what} not available`);
+    return value;
+  };
+
+  // --- Library: [{ uri, name, folder }] ---
+
+  // Shared walker for tree-shaped rootlists (new and old format have different field names).
+  function walkRootlist(items) {
+    const result = [];
+    const walk = (rows, folderPath) => {
+      for (const row of rows ?? []) {
+        const uri = row.uri ?? row.link;
+        if (row.type === "playlist" && uri) {
+          result.push({ uri, name: row.name ?? uri, folder: folderPath });
+        } else if (row.type === "folder") {
+          walk(row.items ?? row.rows, folderPath ? `${folderPath} / ${row.name}` : row.name);
+        }
+      }
+    };
+    walk(items, "");
+    return result;
+  }
+
+  const libraryStrategies = [
+    {
+      name: "RootlistAPI",
+      async run() {
+        const res = await need(P.RootlistAPI, "RootlistAPI").getContents();
+        if (!Array.isArray(res?.items)) throw new Error("unexpected response shape");
+        return walkRootlist(res.items);
+      },
+    },
+    {
+      name: "cosmos-rootlist",
+      async run() {
+        const res = await need(S.CosmosAsync, "CosmosAsync").get("sp://core-playlist/v1/rootlist", {
+          policy: { folder: { rows: true, link: true, name: true }, playlist: { link: true, name: true } },
+        });
+        if (!Array.isArray(res?.rows)) throw new Error("unexpected response shape");
+        return walkRootlist(res.rows);
+      },
+    },
+    {
+      name: "web-api",
+      async run() {
+        // No folders here, but it is a stable public API.
+        const items = await webApiPages("https://api.spotify.com/v1/me/playlists?limit=50");
+        return items.filter(Boolean).map((p) => ({ uri: p.uri, name: p.name ?? p.uri, folder: "" }));
+      },
+    },
+  ];
+
+  const getLibraryPlaylists = () => runStrategies("library", libraryStrategies);
+
+  // --- Tracks of one playlist: [trackUri] (local files and unplayable tracks removed) ---
+
+  const keepTrack = (uri, playable) => uri && playable !== false && !uri.startsWith("spotify:local");
+
+  const trackStrategies = [
+    {
+      name: "PlaylistAPI",
+      async run(uri) {
+        // Without an explicit limit getContents only returns the first page.
+        const res = await need(P.PlaylistAPI, "PlaylistAPI").getContents(uri, { limit: 9999999 });
+        if (!Array.isArray(res?.items)) throw new Error("unexpected response shape");
+        return res.items.filter((t) => keepTrack(t.uri, t.isPlayable)).map((t) => t.uri);
+      },
+    },
+    {
+      name: "cosmos-playlist",
+      async run(uri) {
+        const res = await need(S.CosmosAsync, "CosmosAsync").get(`sp://core-playlist/v1/playlist/${uri}/rows`, {
+          policy: { link: true, playable: true },
+        });
+        if (!Array.isArray(res?.rows)) throw new Error("unexpected response shape");
+        return res.rows.filter((r) => keepTrack(r.link, r.playable)).map((r) => r.link);
+      },
+    },
+    {
+      name: "web-api",
+      async run(uri) {
+        const items = await webApiPages(
+          `https://api.spotify.com/v1/playlists/${base62(uri)}/tracks?limit=100&market=from_token`
+        );
+        return items
+          .map((i) => i?.track ?? i?.item)
+          .filter((t) => t && !t.is_local && keepTrack(t.uri, t.is_playable))
+          .map((t) => t.uri);
+      },
+    },
+  ];
+
+  const getPlaylistTrackUris = (uri) => runStrategies("tracks", trackStrategies, uri);
+
+  // --- Replace the queue and start playback ---
+
+  const currentTrackUri = () => S.Player?.data?.item?.uri ?? S.Player?.data?.track?.uri;
+
+  // Self-check: after skipping, one of our tracks must be playing. If Spotify silently ignored
+  // the call (happens when internals change), throw, so the next strategy gets a turn.
+  async function verifyPlaying(uris) {
+    const wanted = new Set(uris);
+    let seen;
+    for (let i = 0; i < 10; i++) {
+      await sleep(300);
+      seen = currentTrackUri();
+      if (wanted.has(seen)) return;
+    }
+    // If the current track cannot be read at all, the check itself is what broke: don't punish the strategy.
+    if (seen === undefined) return console.warn(LOG, "cannot read current track, skipping verification");
+    throw new Error("queue was not applied (verification failed)");
+  }
+
+  const queueStrategies = [
+    {
+      // Same low-level path as the official Shuffle+ extension: fast even for thousands of tracks.
+      name: "setQueue",
+      async run(uris) {
+        const { _queue, _client } = need(P.PlayerAPI?._queue, "PlayerAPI._queue");
+        const { prevTracks, queueRevision } = need(_queue, "queue state");
+        need(_client?.setQueue, "setQueue");
+        // "spotify:delimiter" marks the end, so Spotify does not append context tracks afterwards.
+        const nextTracks = [...uris, "spotify:delimiter"].map((uri) => ({
+          contextTrack: { uri, uid: "", metadata: { is_queued: "false" } },
+          removed: [],
+          blocked: [],
+          provider: "context",
+        }));
+        await _client.setQueue({ nextTracks, prevTracks, queueRevision });
+        S.Player.next();
+        await verifyPlaying(uris);
+      },
+    },
+    {
+      name: "PlayerAPI.addToQueue",
+      async run(uris) {
+        const api = need(P.PlayerAPI, "PlayerAPI");
+        need(api.clearQueue && api.addToQueue, "PlayerAPI queue methods");
+        await api.clearQueue();
+        await api.addToQueue(uris.map((uri) => ({ uri })));
+        S.Player.next();
+        await verifyPlaying(uris);
+      },
+    },
+    {
+      name: "Spicetify.addToQueue",
+      async run(uris) {
+        need(S.addToQueue, "Spicetify.addToQueue");
+        await P.PlayerAPI?.clearQueue?.();
+        await S.addToQueue(uris.map((uri) => ({ uri })));
+        S.Player.next();
+        await verifyPlaying(uris);
+      },
+    },
+  ];
+
+  async function playTracks(uris) {
+    if (uris.length === 0) throw new Error("No playable tracks found");
+    if (uris.length === 1) return S.Player.playUri(uris[0]);
+    return runStrategies("queue", queueStrategies, uris);
+  }
+
+  // ---------- Shuffle ----------
+
+  function fisherYates(arr) {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
+  async function shuffleAndPlay(playlistUris, dedupe) {
+    S.showNotification(`Loading ${plural(playlistUris.length, "playlist")}…`);
+    const lists = await Promise.all(playlistUris.map(getPlaylistTrackUris));
+    let tracks = lists.flat();
+    if (dedupe) tracks = [...new Set(tracks)];
+    await playTracks(fisherYates(tracks));
+    S.showNotification(
+      `Shuffled ${plural(tracks.length, "track")} from ${plural(playlistUris.length, "playlist")}`
+    );
+  }
+
+  // ---------- Modal ----------
+
+  function el(tag, props = {}, ...children) {
+    const node = Object.assign(document.createElement(tag), props);
+    for (const c of children) node.append(c);
+    return node;
+  }
+
+  const STYLE = `
+    .sw-wrap { display:flex; flex-direction:column; gap:12px; }
+    .sw-search { width:100%; padding:8px 12px; border-radius:4px; border:none;
+      background:var(--spice-main-elevated, #2a2a2a); color:var(--spice-text, #fff); }
+    .sw-list { max-height:50vh; overflow-y:auto; display:flex; flex-direction:column; gap:2px; }
+    .sw-row { display:flex; align-items:center; gap:10px; padding:6px 8px; border-radius:4px; cursor:pointer; }
+    .sw-row:hover { background:var(--spice-highlight, rgba(255,255,255,.1)); }
+    .sw-folder { opacity:.6; font-size:12px; margin-left:auto; }
+    .sw-empty { opacity:.6; padding:6px 8px; }
+    .sw-footer { display:flex; align-items:center; gap:12px; justify-content:space-between; }
+    .sw-btn { padding:8px 24px; border-radius:500px; border:none; font-weight:700; cursor:pointer;
+      background:var(--spice-button, #1db954); color:var(--spice-main, #000); }
+    .sw-btn:disabled { opacity:.5; cursor:default; }
+  `;
+
+  // Name of a playlist that is not in the library (e.g. someone else's, not followed).
+  async function getPlaylistName(uri) {
+    try {
+      const meta = await P.PlaylistAPI.getMetadata(uri);
+      if (meta?.name) return meta.name;
+    } catch {}
+    try {
+      const res = await S.CosmosAsync.get(`https://api.spotify.com/v1/playlists/${base62(uri)}?fields=name`);
+      if (res?.name) return res.name;
+    } catch {}
+    return uri;
+  }
+
+  async function openModal(preselected) {
+    const library = await getLibraryPlaylists();
+
+    // Preselected playlists that are not in the library would otherwise be selected but invisible.
+    const known = new Set(library.map((p) => p.uri));
+    const extra = await Promise.all(
+      preselected
+        .filter((uri) => !known.has(uri))
+        .map(async (uri) => ({ uri, name: await getPlaylistName(uri), folder: "not in library" }))
+    );
+
+    // Preselected first, the rest in library order
+    const pre = new Set(preselected);
+    const playlists = [
+      ...extra,
+      ...library.filter((p) => pre.has(p.uri)),
+      ...library.filter((p) => !pre.has(p.uri)),
+    ];
+    const selected = new Set(preselected);
+
+    const search = el("input", { className: "sw-search", placeholder: "Search playlists…" });
+    const list = el("div", { className: "sw-list" });
+    const dedupe = el("input", { type: "checkbox", checked: true });
+    const button = el("button", { className: "sw-btn" });
+
+    const updateButton = () => {
+      button.textContent = `Shuffle (${selected.size})`;
+      button.disabled = selected.size < 1;
+    };
+
+    const render = () => {
+      const q = search.value.trim().toLowerCase();
+      const rows = playlists
+        .filter((p) => p.name.toLowerCase().includes(q) || p.folder.toLowerCase().includes(q))
+        .map((p) => {
+          const cb = el("input", { type: "checkbox", checked: selected.has(p.uri) });
+          cb.addEventListener("change", () => {
+            cb.checked ? selected.add(p.uri) : selected.delete(p.uri);
+            updateButton();
+          });
+          return el(
+            "label",
+            { className: "sw-row" },
+            cb,
+            el("span", { textContent: p.name }),
+            el("span", { className: "sw-folder", textContent: p.folder })
+          );
+        });
+      list.replaceChildren(
+        ...(rows.length ? rows : [el("div", { className: "sw-empty", textContent: "No matches" })])
+      );
+    };
+
+    search.addEventListener("input", render);
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        await shuffleAndPlay([...selected], dedupe.checked);
+        S.PopupModal.hide();
+      } catch (e) {
+        console.error(LOG, e);
+        S.showNotification(`Shuffle with: ${e?.message ?? e}`, true);
+        updateButton();
+      }
+    });
+
+    render();
+    updateButton();
+
+    const content = el(
+      "div",
+      { className: "sw-wrap" },
+      el("style", { textContent: STYLE }),
+      search,
+      list,
+      el("div", { className: "sw-footer" }, el("label", {}, dedupe, " Remove duplicates"), button)
+    );
+
+    S.PopupModal.display({ title: "Shuffle with…", content, isLarge: true });
+    search.focus();
+  }
+
+  // ---------- Context menu ----------
+
+  new S.ContextMenu.Item(
+    "Shuffle with…",
+    // the right-clicked playlist(s) are preselected
+    (uris) =>
+      openModal(uris).catch((e) => {
+        console.error(LOG, e);
+        S.showNotification(`Shuffle with: ${e?.message ?? e}`, true);
+      }),
+    (uris) => uris.length > 0 && uris.every(isPlaylist),
+    "shuffle"
+  ).register();
+
+  // Debug helper for the DevTools console: which strategy is in use, and a way to reset.
+  window.shuffleWith = {
+    strategies: () =>
+      Object.fromEntries(["library", "tracks", "queue"].map((t) => [t, localStorage.getItem(STORE + t)])),
+    reset: () => ["library", "tracks", "queue"].forEach((t) => localStorage.removeItem(STORE + t)),
+  };
+
+  console.log(LOG, "loaded");
+})();

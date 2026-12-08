@@ -1,0 +1,24 @@
+// Lowest level setQueue method from vendor~xpui.js
+Spicetify.Platform.PlayerAPI.updateContext(sessionId, {
+Spicetify.Player.next();
+Spicetify.PopupModal.display({
+_client.setQueue({
+const artistRes = await Spicetify.CosmosAsync.get(`sp://core-collection/unstable/@/list/tracks/artist/${uri}?responseFormat=protobufJson`);
+const current = _queueState.current?.uri;
+const nextUp = _queueState.nextUp.map((track) => track.uri);
+const queued = _queueState.queued.map((track) => track.uri);
+const res = await Spicetify.CosmosAsync.get(`sp://core-show/v1/shows/${uri}?responseFormat=protobufJson`);
+const res = await Spicetify.Platform.LibraryAPI.getTracks({ limit });
+const res = await Spicetify.Platform.LocalFilesAPI.getTracks();
+const res = await Spicetify.Platform.PlaylistAPI.getContents(`spotify:playlist:${uri}`, {
+const res = await Spicetify.Platform.RootlistAPI.getContents();
+const { _queue, _client } = Spicetify.Platform.PlayerAPI._queue;
+const { _queueState } = Spicetify.Platform.PlayerAPI._queue;
+const { pathname } = Spicetify.Platform.History.location;
+const { prevTracks, queueRevision } = _queue;
+const { sessionId } = Spicetify.Platform.PlayerAPI.getState();
+if (!(Spicetify.CosmosAsync && Spicetify.Platform)) {
+if (Spicetify.Platform.History.location.pathname === "/collection/local-files") {
+if (Spicetify.Platform.History.location.pathname === "/collection/tracks") {
+is_queued: "false",
+new Spicetify.ContextMenu.Item(

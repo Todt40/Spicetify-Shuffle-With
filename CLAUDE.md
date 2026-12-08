@@ -1,32 +1,45 @@
-# shuffle-with (Spicetify-Extension)
+# shuffle-with (Spicetify extension)
 
-Eigene Spicetify-Extension: Rechtsklick auf eine Playlist -> "Shuffle with…" -> Modal mit Checkboxen für weitere Playlists -> Tracks aller ausgewählten Playlists werden gemischt (Fisher-Yates) und ersetzen die Warteschlange.
+Custom Spicetify extension: right-click a playlist -> "Shuffle with…" -> modal with checkboxes for more playlists -> the tracks of all selected playlists are shuffled (Fisher-Yates) and replace the queue.
 
-## Dateien
-- `shuffle-with.js`: die komplette Extension, Vanilla JS, eine Datei, kein Build-Schritt.
+**Everything is in English:** code, comments, UI strings, docs, commit messages.
 
-## Installation / Testen
+## Files
+- `src/shuffle-with.js`: the whole extension, vanilla JS, one file, no build step.
+- `test/shuffle-with.test.js`: `node:test` suite. Loads the extension in a `vm` context with a fake `Spicetify`/DOM and can break individual internals (`load({ break: [...] })`) to test the fallbacks.
+- `scripts/install.ps1` / `scripts/install.sh`: copy the extension, register it, run `spicetify apply`.
+- `scripts/upstream-api.sh` + `upstream/shuffle-plus.api.txt`: API surface of the official Shuffle+ and its snapshot.
+- `.github/workflows/check.yml` (syntax + tests), `.github/workflows/upstream-watch.yml` (weekly diff against Shuffle+, opens an issue labelled `upstream-change`).
+- `manifest.json`: Spicetify Marketplace metadata (`main` points to `src/shuffle-with.js`).
+
+## Commands
 ```
-# Windows: %appdata%\spicetify\Extensions\   Linux/macOS: ~/.config/spicetify/Extensions/
-spicetify config extensions shuffle-with.js
-spicetify apply
+npm run check          # node --check
+npm test               # node --test test/
+npm run install:win    # or install:unix; rerun after every change
+npm run upstream       # refresh the Shuffle+ snapshot
 ```
-- Nach jeder Änderung: Datei neu kopieren, dann `spicetify apply`.
-- Debugging: `spicetify enable-devtools`, danach Strg+Shift+I im Client. Logs haben das Präfix `[shuffle-with]`.
-- Lokal ohne Spotify geht nur der Syntax-Check: `node --check shuffle-with.js`.
+- Debugging: `spicetify enable-devtools`, then Ctrl+Shift+I in the client. Logs are prefixed `[shuffle-with]`. `shuffleWith.strategies()` / `shuffleWith.reset()` in the console.
 
-## Verwendete APIs
-- `Spicetify.ContextMenu.Item(name, onClick, shouldAdd, icon).register()`: Menüeintrag, nur wenn alle markierten URIs Playlists sind (`URI.Type.PLAYLIST` / `PLAYLIST_V2`).
-- `Spicetify.Platform.RootlistAPI.getContents()`: Bibliothek; Ordner (`type: "folder"`, `items`) rekursiv auflösen.
-- `Spicetify.Platform.PlaylistAPI.getContents(uri)`: Tracks einer Playlist; `isPlayable === false` und `spotify:local` herausfiltern.
-- `Spicetify.PopupModal.display({ title, content, isLarge })` / `.hide()`: Modal, Inhalt als DOM-Element.
-- Warteschlange ersetzen wie in der mitgelieferten `shuffle+.js`: `PlayerAPI._queue._client.setQueue(...)`, danach `Spicetify.Player.next()`. Fallback: `PlayerAPI.clearQueue()` + `Spicetify.addToQueue([{ uri }])`.
+## Architecture: strategies (self-healing)
+Each step (`library`, `tracks`, `queue`) has an ordered array of `{ name, run }` strategies run through `runStrategies(task, strategies, ...args)`: the first one that does not throw wins and is stored in `localStorage` (`shuffle-with:strategy:<task>`) and tried first next time.
+- A strategy must **throw** when its API is missing or the response has an unexpected shape (use `need(...)`); never return garbage.
+- Queue strategies call `verifyPlaying(uris)` afterwards: if none of our tracks plays within ~3 s it throws, so silently ignored calls fall through. If the current track can't be read at all, verification is skipped.
+- Order: what Shuffle+ uses -> older `sp://` Cosmos endpoints -> public Web API via `CosmosAsync` (`https://api.spotify.com/v1/...`).
+- When Spotify breaks something: add the new way as the **first** strategy, keep the old ones, add a test with `break: [...]`.
 
-## Hinweise
-- `Spicetify.Platform.*` ist intern und kann sich mit Spotify-Updates ändern. Bei Fehlern zuerst die aktuelle `Extensions/shuffle+.js` im spicetify/cli-Repo als Referenz ansehen.
-- Beim Start auf `Spicetify.ContextMenu`, `PopupModal` und die `Platform`-APIs warten (Polling mit `setTimeout`).
-- Styling über Spotify-CSS-Variablen (`--spice-text`, `--spice-button`, `--spice-main-elevated`, `--spice-highlight`), damit Themes mitziehen.
-- UI-Texte im Modal sind auf Deutsch, der Menüeintrag heißt "Shuffle with…".
+## APIs used
+- `Spicetify.ContextMenu.Item(name, onClick, shouldAdd, icon).register()`: only when all selected URIs are playlists (`URI.Type.PLAYLIST` / `PLAYLIST_V2`).
+- `Platform.RootlistAPI.getContents()`: library; folders (`type: "folder"`, `items`) resolved recursively.
+- `Platform.PlaylistAPI.getContents(uri, { limit: 9999999 })`: without `limit` only the first page is returned. Filter `isPlayable === false` and `spotify:local`.
+- `Spicetify.PopupModal.display({ title, content, isLarge })` / `.hide()`: modal, content as a DOM element.
+- Queue like the bundled `shuffle+.js`: `PlayerAPI._queue._client.setQueue({ nextTracks, prevTracks, queueRevision })` with a trailing `spotify:delimiter`, then `Spicetify.Player.next()`.
 
-## Ideen
-- Gewichtung pro Playlist, damit kleine Playlists in der Mischung nicht untergehen.
+## Notes
+- Shuffle+ is LGPL-2.1, this repo is MIT: take approaches from it, don't copy code.
+- At startup only wait for `window.Spicetify` (not the bare `Spicetify`, that throws a ReferenceError) with `ContextMenu`, `PopupModal`, `URI`, `Platform`. Everything else is probed by the strategies.
+- Styling via Spotify CSS variables (`--spice-text`, `--spice-button`, `--spice-main-elevated`, `--spice-highlight`) so themes apply.
+- UI strings are English; the menu entry is "Shuffle with…".
+
+## Ideas
+- Weighting per playlist so small playlists don't get drowned out.
