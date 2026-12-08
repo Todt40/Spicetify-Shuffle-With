@@ -1,0 +1,11 @@
+[
+  {
+    "name": "Shuffle With",
+    "description": "Pick several playlists and shuffle them together (Fisher-Yates) into one queue. Self-heals around Spotify API changes.",
+    "preview": "",
+    "main": "src/shuffle-with.js",
+    "readme": "README.md",
+    "authors": [{ "name": "Todt40", "url": "https://github.com/Todt40" }],
+    "tags": ["shuffle", "playlist", "queue"]
+  }
+]
