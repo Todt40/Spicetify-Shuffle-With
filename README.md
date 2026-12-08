@@ -1,0 +1,1 @@
+This is a Spicetify extension, that allows you to shuffle more than one playlist at once.
