@@ -57,5 +57,5 @@ Measured on 1.3.12, also affects Shuffle+: after a shuffle, starting another pla
 - Styling via Spotify CSS variables (`--spice-text`, `--spice-button`, `--spice-main-elevated`, `--spice-highlight`) so themes apply.
 - UI strings are English; the menu entry is "Shuffle with…".
 
-## Ideas
-- Weighting per playlist so small playlists don't get drowned out.
+## TODO / ideas
+See "TODO & ideas" in README.md (mark all mixed playlists as playing, contribute the leftover fix to Shuffle+, weighting, more sources). An upstream PR to spicetify/cli is opened by the user by hand, never automatically.

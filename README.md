@@ -139,7 +139,14 @@ npm run build          # build the release zip locally (dist/)
 
 **When the upstream watch opens an issue:** look at the diff, add the new way as the *first* strategy in `src/shuffle-with.js` (keep the old ones as fallbacks), add a test case, then refresh the snapshot with `npm run upstream` and close the issue.
 
-## 💡 Ideas
+## 📝 TODO & ideas
+
+### TODO
+
+- [ ] **Show every mixed playlist as playing.** Spotify only supports one playing context, so today only the right-clicked playlist is highlighted. Idea: add our own small marker (e.g. an icon next to the name) to the other mixed playlists in the sidebar while the mix plays, and remove it once the mix ends or something else starts. Caveat: this means touching Spotify's sidebar DOM, which changes with updates, so it has to fail silently.
+- [ ] **Contribute the leftover fix to Shuffle+.** Shuffle+ leaves the rest of its shuffle in the queue when you start another playlist (seen on Spotify 1.3.12). Check whether it is still unfixed in [spicetify/cli](https://github.com/spicetify/cli/blob/main/Extensions/shuffle%2B.js); if so, port our cleanup (remove entries flagged `is_queued: "true"` with `PlayerAPI.removeFromQueue`) and open a pull request there by hand.
+
+### Ideas
 
 - Weighting per playlist, so small playlists don't get drowned out in the mix
 - Liked Songs and albums as additional sources
