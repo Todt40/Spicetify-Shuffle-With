@@ -48,24 +48,21 @@
   }
 
   // ---------- Strategies ----------
-  // Every task (load library, load tracks, replace queue) has an ordered list of strategies:
+  // Every task (load library, load tracks, fill queue) has an ordered list of strategies:
   // the internal API Shuffle+ uses first, then older internal endpoints, then the public Web API.
-  // The first one that works wins and is remembered in localStorage, so after a Spotify update
-  // the extension finds a working path by itself and keeps using it.
+  // They always run in that order and the first one that works wins. Nothing is remembered:
+  // a strategy that failed once (Spotify hiccup) gets its chance again next time. A failing
+  // strategy must be cheap and side-effect free, so it only throws, it never skips tracks.
 
-  const STORE = "shuffle-with:strategy:";
+  const lastUsed = {};
 
   async function runStrategies(task, strategies, ...args) {
-    const remembered = localStorage.getItem(STORE + task);
-    const ordered = [...strategies].sort((a, b) => (b.name === remembered) - (a.name === remembered));
     const errors = [];
-    for (const s of ordered) {
+    for (const s of strategies) {
       try {
         const result = await s.run(...args);
-        if (remembered !== s.name) {
-          localStorage.setItem(STORE + task, s.name);
-          console.info(LOG, `${task}: using strategy "${s.name}"`);
-        }
+        if (lastUsed[task] !== s.name) console.info(LOG, `${task}: using strategy "${s.name}"`);
+        lastUsed[task] = s.name;
         return result;
       } catch (e) {
         errors.push(`${s.name}: ${e?.message ?? e}`);
@@ -171,8 +168,36 @@
   const getPlaylistTrackUris = (uri) => runStrategies("tracks", trackStrategies, uri);
 
   // --- Replace the queue and start playback ---
+  // Measured on Spotify 1.3.12: setQueue is applied asynchronously. Skipping right after it plays
+  // the OLD next track. So: fill the queue, wait until Spotify shows it, only then skip once.
 
-  const currentTrackUri = () => S.Player?.data?.item?.uri ?? S.Player?.data?.track?.uri;
+  const currentTrackUri = () =>
+    S.Player?.data?.item?.uri ?? S.Player?.data?.track?.uri ?? P.PlayerAPI?.getState?.()?.item?.uri;
+
+  const firstUri = (list) => list?.[0] && (list[0].uri ?? list[0].contextTrack?.uri);
+
+  // The first upcoming track, from every place Spotify exposes it (internal state, Spicetify.Queue).
+  function upcomingHeads() {
+    const st = P.PlayerAPI?._queue?._queueState;
+    return [firstUri(st?.queued), firstUri(st?.nextUp), firstUri(S.Queue?.queued), firstUri(S.Queue?.nextTracks)].filter(Boolean);
+  }
+
+  async function waitFor(condition, timeoutMs, stepMs = 100) {
+    for (let t = 0; t < timeoutMs; t += stepMs) {
+      if (condition()) return true;
+      await sleep(stepMs);
+    }
+    return condition();
+  }
+
+  // Throws if Spotify can show us the queue but ours did not arrive. If the queue can't be read at
+  // all (internals moved), the check itself is broken: trust the call instead of failing it.
+  async function waitForQueue(uris) {
+    const ok = await waitFor(() => upcomingHeads().includes(uris[0]), 3000);
+    if (ok) return;
+    if (upcomingHeads().length === 0) return console.warn(LOG, "cannot read the queue, skipping verification");
+    throw new Error(`queue was not applied (upcoming: ${upcomingHeads()[0]})`);
+  }
 
   // Marks a playlist as the playing context, so Spotify highlights it (green title, sidebar icon)
   // instead of the previously playing one. Spotify only knows ONE context, so with several
@@ -182,33 +207,21 @@
     try {
       const api = need(P.PlayerAPI, "PlayerAPI");
       need(api.updateContext && api.getState, "PlayerAPI.updateContext");
-      const { sessionId } = api.getState();
-      api.updateContext(sessionId, { uri, url: `context://${uri}` });
+      const before = api.getState()?.context?.uri;
+      api.updateContext(api.getState().sessionId, { uri, url: `context://${uri}` });
+      console.info(LOG, `context: ${before} -> ${uri}`);
     } catch (e) {
       console.warn(LOG, "could not set playing context", e);
     }
   }
 
-  // Self-check: after skipping, one of our tracks must be playing. If Spotify silently ignored
-  // the call (happens when internals change), throw, so the next strategy gets a turn.
-  async function verifyPlaying(uris) {
-    const wanted = new Set(uris);
-    let seen;
-    for (let i = 0; i < 10; i++) {
-      await sleep(300);
-      seen = currentTrackUri();
-      if (wanted.has(seen)) return;
-    }
-    // If the current track cannot be read at all, the check itself is what broke: don't punish the strategy.
-    if (seen === undefined) return console.warn(LOG, "cannot read current track, skipping verification");
-    throw new Error("queue was not applied (verification failed)");
-  }
-
+  // Strategies only FILL the queue and wait until it is visible. They never skip, so a failing
+  // one leaves playback untouched and the next one can try cleanly.
   const queueStrategies = [
     {
       // Same low-level path as the official Shuffle+ extension: fast even for thousands of tracks.
       name: "setQueue",
-      async run(uris, contextUri) {
+      async run(uris) {
         const { _queue, _client } = need(P.PlayerAPI?._queue, "PlayerAPI._queue");
         const { prevTracks, queueRevision } = need(_queue, "queue state");
         need(_client?.setQueue, "setQueue");
@@ -219,33 +232,28 @@
           blocked: [],
           provider: "context",
         }));
-        await _client.setQueue({ nextTracks, prevTracks, queueRevision });
-        setPlayingContext(contextUri);
-        S.Player.next();
-        await verifyPlaying(uris);
+        const res = await _client.setQueue({ nextTracks, prevTracks, queueRevision });
+        if (res?.error) throw new Error(`setQueue returned error ${res.error} ${res.reasons ?? ""}`);
+        await waitForQueue(uris);
       },
     },
     {
       name: "PlayerAPI.addToQueue",
-      async run(uris, contextUri) {
+      async run(uris) {
         const api = need(P.PlayerAPI, "PlayerAPI");
         need(api.clearQueue && api.addToQueue, "PlayerAPI queue methods");
         await api.clearQueue();
         await api.addToQueue(uris.map((uri) => ({ uri })));
-        setPlayingContext(contextUri);
-        S.Player.next();
-        await verifyPlaying(uris);
+        await waitForQueue(uris);
       },
     },
     {
       name: "Spicetify.addToQueue",
-      async run(uris, contextUri) {
+      async run(uris) {
         need(S.addToQueue, "Spicetify.addToQueue");
         await P.PlayerAPI?.clearQueue?.();
         await S.addToQueue(uris.map((uri) => ({ uri })));
-        setPlayingContext(contextUri);
-        S.Player.next();
-        await verifyPlaying(uris);
+        await waitForQueue(uris);
       },
     },
   ];
@@ -253,7 +261,31 @@
   async function playTracks(uris, contextUri) {
     if (uris.length === 0) throw new Error("No playable tracks found");
     if (uris.length === 1) return S.Player.playUri(uris[0]);
-    return runStrategies("queue", queueStrategies, uris, contextUri);
+
+    await runStrategies("queue", queueStrategies, uris);
+
+    if (contextUri) {
+      setPlayingContext(contextUri);
+      // Changing the context could make Spotify reload the queue. If ours is gone, fill it again.
+      await sleep(400);
+      const heads = upcomingHeads();
+      if (heads.length && !heads.includes(uris[0])) {
+        console.warn(LOG, "queue was replaced after setting the context, filling it again");
+        await runStrategies("queue", queueStrategies, uris);
+      }
+    }
+
+    S.Player.next();
+
+    // If Spotify was still busy and played something else, our first track is still upcoming: skip once more.
+    const wanted = new Set(uris);
+    if (!(await waitFor(() => wanted.has(currentTrackUri()), 2000)) && upcomingHeads().includes(uris[0])) {
+      console.warn(LOG, `skip landed on ${currentTrackUri()}, skipping once more`);
+      S.Player.next();
+      await waitFor(() => wanted.has(currentTrackUri()), 2000);
+    }
+    const now = currentTrackUri();
+    console.info(LOG, `playing ${now} (${wanted.has(now) ? "ours" : "NOT ours"}), context ${P.PlayerAPI?.getState?.()?.context?.uri}`);
   }
 
   // ---------- Shuffle ----------
@@ -412,12 +444,15 @@
     "shuffle"
   ).register();
 
-  // Debug helper for the DevTools console: which strategy is in use, and a way to reset.
+  // Debug helper for the DevTools console: which strategy each step used last.
   window.shuffleWith = {
-    strategies: () =>
-      Object.fromEntries(["library", "tracks", "queue"].map((t) => [t, localStorage.getItem(STORE + t)])),
-    reset: () => ["library", "tracks", "queue"].forEach((t) => localStorage.removeItem(STORE + t)),
+    strategies: () => ({ ...lastUsed }),
   };
+
+  // Versions before 2.0.0 stored the strategy permanently, which could stick to a fallback. Clean up.
+  try {
+    ["library", "tracks", "queue"].forEach((t) => localStorage.removeItem(`shuffle-with:strategy:${t}`));
+  } catch {}
 
   console.log(LOG, "loaded");
 })();

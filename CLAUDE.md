@@ -22,12 +22,14 @@ npm run upstream       # refresh the Shuffle+ snapshot
 npm run build          # release zip into dist/
 ```
 - Release: bump `// VERSION:` in `src/shuffle-with.js` **and** `package.json` (the build fails on mismatch), commit, `git tag vX.Y.Z && git push origin vX.Y.Z`.
-- Debugging: `spicetify enable-devtools`, then Ctrl+Shift+I in the client. Logs are prefixed `[shuffle-with]`. `shuffleWith.strategies()` / `shuffleWith.reset()` in the console.
+- Debugging: `spicetify enable-devtools`, then Ctrl+Shift+I in the client. Logs are prefixed `[shuffle-with]`. `shuffleWith.strategies()` in the console shows the strategy each step used last. Every shuffle logs `context: A -> B` and `playing <uri> (ours|NOT ours), context <uri>`.
 
 ## Architecture: strategies (self-healing)
-Each step (`library`, `tracks`, `queue`) has an ordered array of `{ name, run }` strategies run through `runStrategies(task, strategies, ...args)`: the first one that does not throw wins and is stored in `localStorage` (`shuffle-with:strategy:<task>`) and tried first next time.
+Each step (`library`, `tracks`, `queue`) has an ordered array of `{ name, run }` strategies run through `runStrategies(task, strategies, ...args)`: always in that order, the first one that does not throw wins. Nothing is persisted (an earlier version stored the winner in `localStorage` and got stuck on a fallback after one false failure; the startup code deletes those old keys).
 - A strategy must **throw** when its API is missing or the response has an unexpected shape (use `need(...)`); never return garbage.
-- Queue strategies call `verifyPlaying(uris)` afterwards: if none of our tracks plays within ~3 s it throws, so silently ignored calls fall through. If the current track can't be read at all, verification is skipped.
+- A failing strategy must be **side-effect free**. Queue strategies therefore only fill the queue and `waitForQueue(uris)` until Spotify shows `uris[0]` as upcoming (`_queueState.nextUp/queued`, `Spicetify.Queue`); they never skip. If the queue can't be read at all, verification is skipped.
+- `playTracks` does the rest once: fill queue -> `setPlayingContext` -> refill if the context change replaced the queue -> `Player.next()` -> if the skip landed on a foreign track while ours is still upcoming, skip once more.
+- Measured on Spotify 1.3.12: `setQueue` returns `{ error: 0 }` but is applied **asynchronously**; skipping immediately plays the old next track. `_queue.queueRevision` is a `BigInt` (don't `JSON.stringify` it).
 - Order: what Shuffle+ uses -> older `sp://` Cosmos endpoints -> public Web API via `CosmosAsync` (`https://api.spotify.com/v1/...`).
 - When Spotify breaks something: add the new way as the **first** strategy, keep the old ones, add a test with `break: [...]`.
 
