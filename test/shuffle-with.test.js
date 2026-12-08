@@ -35,6 +35,8 @@ function fakeStorage() {
 
 // opts.break: internals to break or make misbehave:
 //   "PlaylistAPI"               getContents throws
+//   "play"                      PlayerAPI.play throws (forces the queue+skip fallback)
+//   "play-silent"               PlayerAPI.play resolves but nothing starts
 //   "setQueue-silent"           setQueue returns OK but is never applied
 //   "next-race"                 the first skip plays the old next track instead of ours
 //   "updateContext"             updateContext throws
@@ -96,6 +98,17 @@ async function load(opts = {}) {
         clearQueue: async () => { upcoming = []; calls.push("clearQueue"); },
         addToQueue: async (list) => fill(list.map((t) => t.uri), "PlayerAPI.addToQueue"),
         getState: () => ({ sessionId: "session-1", context: { uri: context }, item: player.data.item }),
+        async play(ctx, origin, opts) {
+          if (broken.has("play")) throw new Error("PlayerAPI.play is not a function");
+          calls.push(`play ${ctx.uri} at ${opts?.skipTo?.uri}`);
+          if (broken.has("play-silent")) return;
+          // Starts asynchronously: the context plays from skipTo, followed by its own tracks.
+          setTimeout(() => {
+            context = ctx.uri;
+            player.data.item = { uri: opts.skipTo.uri };
+            upcoming = TRACKS[ctx.uri].map((t) => t.uri).filter((u) => u !== opts.skipTo.uri);
+          }, 100);
+        },
         updateContext(sessionId, ctx) {
           if (broken.has("updateContext")) throw new Error("updateContext is not a function");
           calls.push(`updateContext ${sessionId} ${ctx.uri} ${ctx.url}`);
@@ -163,17 +176,26 @@ test("modal lists library and foreign playlists, preselected first", async () =>
   assert.deepEqual(rows, [["Foreign", "not in library", true], ["A", "", false], ["B", "F", false]]);
 });
 
-test("happy path: waits for the async setQueue, then skips exactly once", async () => {
+test("happy path: starts the clicked playlist as real context, queue holds the rest, no skip", async () => {
   const x = await load();
   await x.shuffleAll();
-  assert.deepEqual(x.applied, ALL_OURS);
-  assert.ok(ALL_OURS.includes(x.current), `playing ${x.current}`);
+  assert.ok(x.calls.includes("play spotify:playlist:z at spotify:track:9"), "clicked playlist not started at its track");
+  assert.equal(x.context, "spotify:playlist:z");
+  assert.equal(x.current, "spotify:track:9");
+  assert.deepEqual(x.applied, ALL_OURS.filter((u) => u !== "spotify:track:9"));
   assert.equal(x.count("setQueue"), 1);
-  assert.equal(x.count("next"), 1);
-  assert.ok(!x.calls.includes("PlayerAPI.addToQueue"));
+  assert.equal(x.count("next"), 0);
+  assert.ok(!x.calls.some((c) => c.startsWith("updateContext")));
   assert.ok(x.calls.includes("PlaylistAPI spotify:playlist:a limit=9999999"));
   assert.ok(x.calls.includes("notify: Shuffled 4 tracks from 3 playlists"));
   assert.ok(x.calls.includes("hide"));
+});
+
+test("unticked clicked playlist: the first ticked one becomes the context", async () => {
+  const x = await load();
+  await x.shuffleAll({ untick: ["spotify:playlist:z"] });
+  assert.equal(x.context, "spotify:playlist:a");
+  assert.ok(["spotify:track:1", "spotify:track:2"].includes(x.current), `playing ${x.current}`);
 });
 
 test("cleans up strategies stored permanently by older versions", async () => {
@@ -184,50 +206,47 @@ test("cleans up strategies stored permanently by older versions", async () => {
 test("self-heals when PlaylistAPI breaks", async () => {
   const x = await load({ break: ["PlaylistAPI"] });
   await x.shuffleAll();
-  assert.deepEqual(x.applied, ALL_OURS);
   assert.equal(x.window.shuffleWith.strategies().tracks, "cosmos-playlist");
+  assert.equal(x.current, "spotify:track:9");
 });
 
-test("silently ignored setQueue falls back WITHOUT extra skips", async () => {
+test("silently ignored setQueue falls back WITHOUT any skip", async () => {
   const x = await load({ break: ["setQueue-silent"] });
   await x.shuffleAll();
   assert.equal(x.window.shuffleWith.strategies().queue, "PlayerAPI.addToQueue");
-  assert.equal(x.count("next"), 1, "a failed strategy must not skip");
-  assert.ok(ALL_OURS.includes(x.current));
+  assert.equal(x.count("next"), 0, "a failed strategy must not skip");
+  assert.equal(x.context, "spotify:playlist:z");
   assert.ok(x.calls.includes("hide"));
 });
 
-test("skip that lands on the old track is corrected with one more skip", async () => {
-  const x = await load({ break: ["next-race"] });
+for (const how of ["play", "play-silent"]) {
+  test(`fallback when the playlist can't be started (${how}): queue, relabel, skip once`, async () => {
+    const x = await load({ break: [how] });
+    await x.shuffleAll();
+    assert.deepEqual(x.applied, ALL_OURS);
+    assert.equal(x.count("next"), 1);
+    assert.ok(ALL_OURS.includes(x.current), `playing ${x.current}`);
+    const ctx = x.calls.indexOf("updateContext session-1 spotify:playlist:z context://spotify:playlist:z");
+    assert.ok(ctx > x.calls.indexOf("setQueue") && ctx < x.calls.indexOf("next"), "relabel between queue and skip");
+  });
+}
+
+test("fallback: a skip that lands on the old track is corrected with one more skip", async () => {
+  const x = await load({ break: ["play", "next-race"] });
   await x.shuffleAll();
   assert.equal(x.count("next"), 2);
   assert.ok(ALL_OURS.includes(x.current), `playing ${x.current}`);
 });
 
-test("marks the right-clicked playlist as playing, after the queue and before skipping", async () => {
-  const x = await load();
-  await x.shuffleAll();
-  const ctx = x.calls.indexOf("updateContext session-1 spotify:playlist:z context://spotify:playlist:z");
-  assert.ok(ctx !== -1, "updateContext not called with the clicked playlist");
-  assert.ok(ctx > x.calls.indexOf("setQueue") && ctx < x.calls.indexOf("next"));
-  assert.equal(x.context, "spotify:playlist:z");
-});
-
-test("falls back to the first ticked playlist when the clicked one was unticked", async () => {
-  const x = await load();
-  await x.shuffleAll({ untick: ["spotify:playlist:z"] });
-  assert.equal(x.context, "spotify:playlist:a");
-});
-
-test("refills the queue when setting the context replaced it", async () => {
-  const x = await load({ break: ["updateContext-drops-queue"] });
+test("fallback: refills the queue when relabelling the context replaced it", async () => {
+  const x = await load({ break: ["play", "updateContext-drops-queue"] });
   await x.shuffleAll();
   assert.equal(x.count("setQueue"), 2);
   assert.ok(ALL_OURS.includes(x.current), `playing ${x.current}`);
 });
 
-test("a broken updateContext never blocks playback", async () => {
-  const x = await load({ break: ["updateContext"] });
+test("fallback: a broken updateContext never blocks playback", async () => {
+  const x = await load({ break: ["play", "updateContext"] });
   await x.shuffleAll();
   assert.equal(x.window.shuffleWith.strategies().queue, "setQueue");
   assert.ok(ALL_OURS.includes(x.current));

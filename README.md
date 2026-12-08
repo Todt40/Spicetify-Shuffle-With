@@ -31,7 +31,7 @@ Spicetify extensions rely on Spotify's *internal* APIs, which change without not
 
 - They always run in that order and the **first one that works wins**. Nothing is remembered, so a one-off hiccup never pins you to a worse fallback.
 - Filling the queue is **verified before anything happens to playback**: the extension waits until Spotify actually shows the new queue and only then skips once. If Spotify silently ignores a call, the next strategy takes over and your playback stays untouched.
-- The right-clicked playlist is set as the **playing context** (Spotify only supports one), so it gets highlighted instead of the previous one.
+- The right-clicked playlist is **really started** (at one of its tracks from the mix) and the rest of the mix replaces everything after it, so Spotify shows it as playing. Spotify only supports one playing context, so with several playlists the right-clicked one is shown. If starting it fails, the extension falls back to filling the queue and skipping into it.
 - A weekly **[upstream watch](.github/workflows/upstream-watch.yml)** compares the API calls of the official [Shuffle+](https://github.com/spicetify/cli/blob/main/Extensions/shuffle%2B.js) extension, which the Spicetify team fixes after each breaking Spotify release, with a [snapshot](upstream/shuffle-plus.api.txt). When they change, an issue with the diff opens here automatically.
 
 **What it can't fix:** when a Spotify update removes Spicetify itself (the client looks vanilla again, no extensions at all), reapply Spicetify:

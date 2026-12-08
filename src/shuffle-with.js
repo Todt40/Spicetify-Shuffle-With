@@ -176,11 +176,14 @@
 
   const firstUri = (list) => list?.[0] && (list[0].uri ?? list[0].contextTrack?.uri);
 
-  // The first upcoming track, from every place Spotify exposes it (internal state, Spicetify.Queue).
-  function upcomingHeads() {
+  // Every place Spotify exposes the upcoming tracks (internal state, Spicetify.Queue).
+  function upcomingLists() {
     const st = P.PlayerAPI?._queue?._queueState;
-    return [firstUri(st?.queued), firstUri(st?.nextUp), firstUri(S.Queue?.queued), firstUri(S.Queue?.nextTracks)].filter(Boolean);
+    return [st?.queued, st?.nextUp, S.Queue?.queued, S.Queue?.nextTracks].filter(Array.isArray);
   }
+  // The first upcoming track of each of them. Empty list = the queue is readable but empty.
+  const upcomingHeads = () => upcomingLists().map(firstUri).filter(Boolean);
+  const queueReadable = () => upcomingLists().length > 0;
 
   async function waitFor(condition, timeoutMs, stepMs = 100) {
     for (let t = 0; t < timeoutMs; t += stepMs) {
@@ -195,8 +198,8 @@
   async function waitForQueue(uris) {
     const ok = await waitFor(() => upcomingHeads().includes(uris[0]), 3000);
     if (ok) return;
-    if (upcomingHeads().length === 0) return console.warn(LOG, "cannot read the queue, skipping verification");
-    throw new Error(`queue was not applied (upcoming: ${upcomingHeads()[0]})`);
+    if (!queueReadable()) return console.warn(LOG, "cannot read the queue, skipping verification");
+    throw new Error(`queue was not applied (upcoming: ${upcomingHeads()[0] ?? "nothing"})`);
   }
 
   // Marks a playlist as the playing context, so Spotify highlights it (green title, sidebar icon)
@@ -258,18 +261,55 @@
     },
   ];
 
-  async function playTracks(uris, contextUri) {
-    if (uris.length === 0) throw new Error("No playable tracks found");
-    if (uris.length === 1) return S.Player.playUri(uris[0]);
+  const currentContextUri = () => S.Player?.data?.context?.uri ?? P.PlayerAPI?.getState?.()?.context?.uri;
 
+  function reportPlaying(uris) {
+    const now = currentTrackUri();
+    console.info(LOG, `playing ${now} (${new Set(uris).has(now) ? "ours" : "NOT ours"}), context ${currentContextUri()}`);
+  }
+
+  // Preferred: really START the right-clicked playlist, at one of its tracks from the mix, then
+  // replace everything after it with the rest of the mix. The playlist is then the genuine playing
+  // context, so Spotify highlights it. (updateContext alone is ignored by Spotify 1.3.12.)
+  // Returns false (and leaves the rest to the fallback) if it cannot do that.
+  async function playInContext(uris, context) {
+    // The first track has to belong to the context. Moving one of its tracks to the front only
+    // affects which track plays first; the rest of the order stays the Fisher-Yates shuffle.
+    const i = uris.findIndex((u) => context.tracks.has(u));
+    if (i < 0) {
+      console.info(LOG, "no track of the context playlist in the mix, using the fallback");
+      return false;
+    }
+    const ordered = [uris[i], ...uris.slice(0, i), ...uris.slice(i + 1)];
+    try {
+      const api = need(P.PlayerAPI, "PlayerAPI");
+      need(api.play, "PlayerAPI.play");
+      await api.play({ uri: context.uri }, {}, { skipTo: { uri: ordered[0] } });
+      const started = await waitFor(() => currentTrackUri() === ordered[0] && currentContextUri() === context.uri, 4000);
+      if (!started) {
+        if (currentTrackUri() !== ordered[0]) {
+          throw new Error(`playlist did not start (playing ${currentTrackUri()}, context ${currentContextUri()})`);
+        }
+        console.warn(LOG, `track started but context reads ${currentContextUri()}, continuing`);
+      }
+      await runStrategies("queue", queueStrategies, ordered.slice(1));
+      reportPlaying(uris);
+      return true;
+    } catch (e) {
+      console.warn(LOG, "could not start the playlist as context, using the fallback", e);
+      return false;
+    }
+  }
+
+  // Fallback: fill the queue, try to relabel the context, skip into the queue.
+  async function playViaQueue(uris, contextUri) {
     await runStrategies("queue", queueStrategies, uris);
 
     if (contextUri) {
       setPlayingContext(contextUri);
       // Changing the context could make Spotify reload the queue. If ours is gone, fill it again.
       await sleep(400);
-      const heads = upcomingHeads();
-      if (heads.length && !heads.includes(uris[0])) {
+      if (queueReadable() && !upcomingHeads().includes(uris[0])) {
         console.warn(LOG, "queue was replaced after setting the context, filling it again");
         await runStrategies("queue", queueStrategies, uris);
       }
@@ -284,8 +324,15 @@
       S.Player.next();
       await waitFor(() => wanted.has(currentTrackUri()), 2000);
     }
-    const now = currentTrackUri();
-    console.info(LOG, `playing ${now} (${wanted.has(now) ? "ours" : "NOT ours"}), context ${P.PlayerAPI?.getState?.()?.context?.uri}`);
+    reportPlaying(uris);
+  }
+
+  // context: { uri, tracks: Set } of the playlist to show as playing, or null.
+  async function playTracks(uris, context) {
+    if (uris.length === 0) throw new Error("No playable tracks found");
+    if (uris.length === 1) return S.Player.playUri(uris[0]);
+    if (context && (await playInContext(uris, context))) return;
+    await playViaQueue(uris, context?.uri);
   }
 
   // ---------- Shuffle ----------
@@ -304,7 +351,9 @@
     const lists = await Promise.all(playlistUris.map(getPlaylistTrackUris));
     let tracks = lists.flat();
     if (dedupe) tracks = [...new Set(tracks)];
-    await playTracks(fisherYates(tracks), contextUri);
+    const i = playlistUris.indexOf(contextUri);
+    const context = i >= 0 ? { uri: contextUri, tracks: new Set(lists[i]) } : null;
+    await playTracks(fisherYates(tracks), context);
     S.showNotification(
       `Shuffled ${plural(tracks.length, "track")} from ${plural(playlistUris.length, "playlist")}`
     );

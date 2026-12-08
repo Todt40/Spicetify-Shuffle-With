@@ -28,7 +28,10 @@ npm run build          # release zip into dist/
 Each step (`library`, `tracks`, `queue`) has an ordered array of `{ name, run }` strategies run through `runStrategies(task, strategies, ...args)`: always in that order, the first one that does not throw wins. Nothing is persisted (an earlier version stored the winner in `localStorage` and got stuck on a fallback after one false failure; the startup code deletes those old keys).
 - A strategy must **throw** when its API is missing or the response has an unexpected shape (use `need(...)`); never return garbage.
 - A failing strategy must be **side-effect free**. Queue strategies therefore only fill the queue and `waitForQueue(uris)` until Spotify shows `uris[0]` as upcoming (`_queueState.nextUp/queued`, `Spicetify.Queue`); they never skip. If the queue can't be read at all, verification is skipped.
-- `playTracks` does the rest once: fill queue -> `setPlayingContext` -> refill if the context change replaced the queue -> `Player.next()` -> if the skip landed on a foreign track while ours is still upcoming, skip once more.
+- `playTracks(uris, context)` with `context = { uri, tracks: Set }` of the right-clicked playlist:
+  1. `playInContext` (preferred): move the first mix track that belongs to the context to the front, `PlayerAPI.play({ uri: context.uri }, {}, { skipTo: { uri } })`, wait until that track plays, then fill the queue with the rest. No skip. The playlist is then the genuine context, which is what makes Spotify highlight it.
+  2. `playViaQueue` (fallback, also when no context track is in the mix): fill queue -> `setPlayingContext` (relabel) -> refill if that replaced the queue -> `Player.next()` -> one correction skip if it landed on a foreign track while ours is still upcoming.
+- `waitForQueue` distinguishes an **empty** queue (readable, fail) from an **unreadable** one (internals moved, skip the check): `queueReadable()` = any of the upcoming lists is an array.
 - Measured on Spotify 1.3.12: `setQueue` returns `{ error: 0 }` but is applied **asynchronously**; skipping immediately plays the old next track. `_queue.queueRevision` is a `BigInt` (don't `JSON.stringify` it).
 - Order: what Shuffle+ uses -> older `sp://` Cosmos endpoints -> public Web API via `CosmosAsync` (`https://api.spotify.com/v1/...`).
 - When Spotify breaks something: add the new way as the **first** strategy, keep the old ones, add a test with `break: [...]`.
@@ -39,7 +42,7 @@ Each step (`library`, `tracks`, `queue`) has an ordered array of `{ name, run }`
 - `Platform.PlaylistAPI.getContents(uri, { limit: 9999999 })`: without `limit` only the first page is returned. Filter `isPlayable === false` and `spotify:local`.
 - `Spicetify.PopupModal.display({ title, content, isLarge })` / `.hide()`: modal, content as a DOM element.
 - Queue like the bundled `shuffle+.js`: `PlayerAPI._queue._client.setQueue({ nextTracks, prevTracks, queueRevision })` with a trailing `spotify:delimiter`, then `Spicetify.Player.next()`.
-- Playing context like Shuffle+: `PlayerAPI.updateContext(getState().sessionId, { uri, url: "context://" + uri })` between filling the queue and `next()`. Spotify has only ONE context, so it is the right-clicked playlist (or the first ticked one if that was unticked). Cosmetic: `setPlayingContext` swallows errors and must never break playback.
+- Playing context: Spotify has only ONE, so it is the right-clicked playlist (or the first ticked one if that was unticked). Measured on 1.3.12: `PlayerAPI.updateContext` (what Shuffle+ uses) is **ignored**, the context snaps back after `next()`. That is why `playInContext` really starts the playlist. `setPlayingContext` (updateContext) is only kept in the fallback, swallows errors and must never break playback.
 
 ## Notes
 - Shuffle+ is LGPL-2.1, this repo is MIT: take approaches from it, don't copy code. The only excerpt is `upstream/shuffle-plus.api.txt`, attributed in `upstream/README.md`.
