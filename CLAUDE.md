@@ -36,6 +36,12 @@ Each step (`library`, `tracks`, `queue`) has an ordered array of `{ name, run }`
 - Order: what Shuffle+ uses -> older `sp://` Cosmos endpoints -> public Web API via `CosmosAsync` (`https://api.spotify.com/v1/...`).
 - When Spotify breaks something: add the new way as the **first** strategy, keep the old ones, add a test with `break: [...]`.
 
+## Leftover cleanup
+Measured on 1.3.12, also affects Shuffle+: after a shuffle, starting another playlist does NOT drop the mix. Spotify carries the remaining mix entries over as queued entries (`contextTrack.metadata.is_queued === "true"`, new `q…` uids), labels them "Next from: <new playlist>", and never loads the new playlist's own tracks. `setQueue([])` and replaying the context do not help.
+- Verified fix: `PlayerAPI.removeFromQueue([{ uri, uid }])` with exactly those entries; Spotify then loads the new playlist.
+- `armCleanup(uris, before)` after every shuffle; a `songchange` listener waits 600 ms, and if the context changed or a non-mix track plays (that isn't `before`, i.e. the previous button) it removes entries from `_queue._queue.nextTracks` that are **ours AND flagged queued**. Strategies: `PlayerAPI.removeFromQueue` -> `Spicetify.removeFromQueue` -> `clearQueue` (only if everything queued is ours).
+- Never touch unflagged entries (real tracks of the new playlist, even if they were in the mix) or the user's own queued tracks.
+
 ## APIs used
 - `Spicetify.ContextMenu.Item(name, onClick, shouldAdd, icon).register()`: only when all selected URIs are playlists (`URI.Type.PLAYLIST` / `PLAYLIST_V2`).
 - `Platform.RootlistAPI.getContents()`: library; folders (`type: "folder"`, `items`) resolved recursively.

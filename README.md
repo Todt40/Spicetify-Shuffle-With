@@ -16,6 +16,7 @@ Spotify can only shuffle one playlist at a time. *Shuffle With* adds an entry to
 - **Remove duplicates** (optional, on by default)
 - Works with **other people's playlists** that aren't saved in your library
 - Local files and unavailable tracks are skipped automatically
+- **Cleans up after itself:** start another playlist and the rest of the mix disappears from the queue (Spotify, and Shuffle+, would otherwise keep it). Tracks you queued yourself stay
 - Follows your **theme** through Spicetify's CSS variables
 - **Self-healing:** survives most Spotify updates without you touching anything (see below)
 

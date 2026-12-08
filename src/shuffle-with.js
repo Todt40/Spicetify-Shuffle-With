@@ -331,9 +331,117 @@
   async function playTracks(uris, context) {
     if (uris.length === 0) throw new Error("No playable tracks found");
     if (uris.length === 1) return S.Player.playUri(uris[0]);
-    if (context && (await playInContext(uris, context))) return;
-    await playViaQueue(uris, context?.uri);
+    const before = currentTrackUri();
+    disarmCleanup();
+    if (!(context && (await playInContext(uris, context)))) await playViaQueue(uris, context?.uri);
+    armCleanup(uris, before);
   }
+
+  // ---------- Cleanup of leftovers ----------
+  // Measured on Spotify 1.3.12 (and Shuffle+ has the same problem): when you start another playlist
+  // after a shuffle, Spotify does NOT drop the mix. It carries the remaining mix tracks over as
+  // queued entries (is_queued "true", new "q…" uids) and labels them "Next from: <new playlist>",
+  // while the new playlist's own tracks never load. The addToQueue fallbacks have the same effect
+  // by design ("Next in queue" survives playlist changes).
+  // Fix (verified in the client): remove exactly those entries with PlayerAPI.removeFromQueue
+  // ({ uri, uid }); Spotify then loads the new playlist normally. Only entries that are ours AND
+  // flagged as queued are touched, so the new playlist's real tracks and the user's own queue stay.
+
+  let leftovers = null; // { uris: Set, context, before } while a mix may linger
+  let cleaning = false;
+
+  const itemUri = (t) => t?.uri ?? t?.contextTrack?.uri;
+  const queuedItems = () => P.PlayerAPI?._queue?._queueState?.queued ?? S.Queue?.queued ?? [];
+  const rawNext = () => P.PlayerAPI?._queue?._queue?.nextTracks;
+  const isFlaggedQueued = (t) => t?.contextTrack?.metadata?.is_queued === "true";
+
+  // Our tracks that Spotify currently keeps as queued entries, as { uri, uid } for removeFromQueue.
+  function ourQueuedEntries() {
+    if (!leftovers) return [];
+    const raw = rawNext();
+    if (Array.isArray(raw)) {
+      return raw
+        .filter((t) => isFlaggedQueued(t) && leftovers.uris.has(t.contextTrack.uri))
+        .map((t) => ({ uri: t.contextTrack.uri, uid: t.contextTrack.uid }));
+    }
+    return queuedItems()
+      .filter((t) => leftovers.uris.has(itemUri(t)))
+      .map((t) => ({ uri: itemUri(t), uid: t.uid ?? t.contextTrack?.uid }));
+  }
+  // Everything flagged as queued, ours or not (to never clear the user's own tracks).
+  const allQueuedCount = () => {
+    const raw = rawNext();
+    return Array.isArray(raw) ? raw.filter(isFlaggedQueued).length : queuedItems().length;
+  };
+
+  function armCleanup(uris, before) {
+    leftovers = { uris: new Set(uris), context: currentContextUri(), before };
+  }
+  function disarmCleanup() {
+    leftovers = null;
+  }
+
+  async function waitUntilRemoved() {
+    if (!(await waitFor(() => ourQueuedEntries().length === 0, 2000))) throw new Error("tracks are still queued");
+  }
+
+  const removalStrategies = [
+    {
+      name: "PlayerAPI.removeFromQueue",
+      async run(items) {
+        const api = need(P.PlayerAPI, "PlayerAPI");
+        need(api.removeFromQueue, "PlayerAPI.removeFromQueue");
+        await api.removeFromQueue(items);
+        await waitUntilRemoved();
+      },
+    },
+    {
+      name: "Spicetify.removeFromQueue",
+      async run(items) {
+        need(S.removeFromQueue, "Spicetify.removeFromQueue");
+        await S.removeFromQueue(items);
+        await waitUntilRemoved();
+      },
+    },
+    {
+      // Last resort, only when everything queued is ours: never wipe tracks the user queued.
+      name: "clearQueue",
+      async run(items) {
+        if (items.length !== allQueuedCount()) throw new Error("the user queued own tracks, not clearing");
+        need(P.PlayerAPI?.clearQueue, "PlayerAPI.clearQueue");
+        await P.PlayerAPI.clearQueue();
+        await waitUntilRemoved();
+      },
+    },
+  ];
+
+  async function onSongChange() {
+    if (!leftovers || cleaning) return;
+    await sleep(600); // let Spotify update context and queue first
+    if (!leftovers || cleaning) return;
+    const current = currentTrackUri();
+    const contextChanged = currentContextUri() !== leftovers.context;
+    const leftTheMix = !leftovers.uris.has(current) && current !== leftovers.before; // "before": the previous button
+    if (!contextChanged && !leftTheMix) return; // still listening to the mix
+
+    cleaning = true;
+    try {
+      // Spotify may take a moment to flag the carried-over tracks as queued.
+      await waitFor(() => ourQueuedEntries().length > 0, 2000);
+      const ours = ourQueuedEntries();
+      if (ours.length) {
+        console.info(LOG, `you started something else, removing ${plural(ours.length, "leftover track")} of the mix`);
+        await runStrategies("cleanup", removalStrategies, ours);
+      }
+      disarmCleanup(); // nothing (left) to clean: the mix played out or was removed
+    } catch (e) {
+      console.warn(LOG, "could not remove leftover tracks", e);
+    } finally {
+      cleaning = false;
+    }
+  }
+
+  S.Player?.addEventListener?.("songchange", () => onSongChange().catch((e) => console.warn(LOG, e)));
 
   // ---------- Shuffle ----------
 

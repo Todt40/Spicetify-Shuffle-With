@@ -13,6 +13,7 @@ const TRACKS = {
   "spotify:playlist:a": [{ uri: "spotify:track:1" }, { uri: "spotify:track:2" }, { uri: "spotify:local:x" }],
   "spotify:playlist:b": [{ uri: "spotify:track:2" }, { uri: "spotify:track:3", isPlayable: false }, { uri: "spotify:track:4" }],
   "spotify:playlist:z": [{ uri: "spotify:track:9" }],
+  "spotify:playlist:other": [{ uri: "spotify:track:o1" }, { uri: "spotify:track:o2" }, { uri: "spotify:track:o3" }],
 };
 const ALL_OURS = ["spotify:track:1", "spotify:track:2", "spotify:track:4", "spotify:track:9"];
 const MODAL_ORDER = ["spotify:playlist:z", "spotify:playlist:a", "spotify:playlist:b"];
@@ -46,13 +47,20 @@ async function load(opts = {}) {
   const calls = [];
   const storage = fakeStorage();
   let item, modal;
-  let upcoming = ["spotify:track:old-next"]; // what Spotify shows as coming up next
+  // Context tracks coming up next, as raw entries. setQueue lands here with uid "" and is_queued "false".
+  let upcoming = [];
+  const entries = (uris, uid, queued) => uris.map((uri) => ({ uri, uid: uid(uri), queued }));
+  const setUpcoming = (uris, uid = (u) => `c-${u}`) => { upcoming = entries(uris, uid, "false"); };
+  setUpcoming(["spotify:track:old-next"]);
+  let pendingContext = null; // a started playlist whose tracks Spotify did not load (blocked by leftovers)
+  let userQueue = []; // "Next in queue": addToQueue lands here, Spotify keeps it across playlists
+  const songListeners = [];
   let applied = []; // the last list we put into the queue
   let context = "spotify:playlist:previous";
   let raced = false, contextDropped = false;
   const player = { data: { item: { uri: "spotify:track:old" } } };
 
-  const fill = (uris, source) => { applied = uris; upcoming = [...uris]; calls.push(source); };
+  const fill = (uris, source) => { applied = uris; userQueue = [...uris]; calls.push(source); };
 
   const Spicetify = {
     URI: {
@@ -66,8 +74,10 @@ async function load(opts = {}) {
       next() {
         calls.push("next");
         if (broken.has("next-race") && !raced) { raced = true; player.data.item = { uri: "spotify:track:old-next" }; return; }
-        if (upcoming.length) player.data.item = { uri: upcoming.shift() };
+        if (userQueue.length) player.data.item = { uri: userQueue.shift() };
+        else if (upcoming.length) player.data.item = { uri: upcoming.shift().uri };
       },
+      addEventListener(type, fn) { if (type === "songchange") songListeners.push(fn); },
       playUri(u) { calls.push(`playUri ${u}`); },
     }),
     addToQueue: async (list) => fill(list.map((t) => t.uri), "Spicetify.addToQueue"),
@@ -95,7 +105,20 @@ async function load(opts = {}) {
         getMetadata: async () => ({ name: "Foreign" }),
       },
       PlayerAPI: {
-        clearQueue: async () => { upcoming = []; calls.push("clearQueue"); },
+        clearQueue: async () => {
+          userQueue = [];
+          upcoming = upcoming.filter((e) => e.queued !== "true");
+          loadPendingContext();
+          calls.push("clearQueue");
+        },
+        removeFromQueue: async (items) => {
+          if (broken.has("removeFromQueue")) throw new Error("removeFromQueue is not a function");
+          const drop = new Set(items.map((t) => `${t.uri}|${t.uid}`));
+          userQueue = userQueue.filter((u) => !drop.has(`${u}|q-${u}`));
+          upcoming = upcoming.filter((e) => !(e.queued === "true" && drop.has(`${e.uri}|${e.uid}`)));
+          loadPendingContext();
+          calls.push(`removeFromQueue ${items.length}`);
+        },
         addToQueue: async (list) => fill(list.map((t) => t.uri), "PlayerAPI.addToQueue"),
         getState: () => ({ sessionId: "session-1", context: { uri: context }, item: player.data.item }),
         async play(ctx, origin, opts) {
@@ -106,24 +129,32 @@ async function load(opts = {}) {
           setTimeout(() => {
             context = ctx.uri;
             player.data.item = { uri: opts.skipTo.uri };
-            upcoming = TRACKS[ctx.uri].map((t) => t.uri).filter((u) => u !== opts.skipTo.uri);
+            setUpcoming(TRACKS[ctx.uri].map((t) => t.uri).filter((u) => u !== opts.skipTo.uri));
           }, 100);
         },
         updateContext(sessionId, ctx) {
           if (broken.has("updateContext")) throw new Error("updateContext is not a function");
           calls.push(`updateContext ${sessionId} ${ctx.uri} ${ctx.url}`);
           context = ctx.uri;
-          if (broken.has("updateContext-drops-queue") && !contextDropped) { contextDropped = true; upcoming = ["spotify:track:ctx"]; }
+          if (broken.has("updateContext-drops-queue") && !contextDropped) { contextDropped = true; setUpcoming(["spotify:track:ctx"]); }
         },
         _queue: {
-          _queue: { prevTracks: [], queueRevision: 7n },
-          get _queueState() { return { nextUp: upcoming.map((uri) => ({ uri })), queued: [] }; },
+          _queue: {
+            prevTracks: [],
+            queueRevision: 7n,
+            get nextTracks() {
+              return [...entries(userQueue, (u) => `q-${u}`, "true"), ...upcoming].map((e) => ({
+                contextTrack: { uri: e.uri, uid: e.uid, metadata: { is_queued: e.queued } }, provider: "context",
+              }));
+            },
+          },
+          get _queueState() { return { nextUp: upcoming.map((e) => ({ uri: e.uri })), queued: userQueue.map((uri) => ({ uri })) }; },
           _client: {
             async setQueue(q) {
               calls.push("setQueue");
               const uris = q.nextTracks.map((t) => t.contextTrack.uri).filter((u) => u !== "spotify:delimiter");
               // Applied asynchronously, like on Spotify 1.3.12. "silent": accepted but never applied.
-              if (!broken.has("setQueue-silent")) setTimeout(() => { applied = uris; upcoming = [...uris]; }, 150);
+              if (!broken.has("setQueue-silent")) setTimeout(() => { applied = uris; setUpcoming(uris, () => ""); }, 150);
               return { error: 0, reasons: "" };
             },
           },
@@ -150,8 +181,33 @@ async function load(opts = {}) {
     await modal.content.children[3].children[1].listeners.click();
   }
 
+  // The user starts another playlist by hand: new context, but "Next in queue" survives.
+  // Like measured on Spotify 1.3.12: leftover setQueue entries (uid "") are carried over as queued
+  // entries with new "q…" uids, and the new playlist's own tracks do not load while they are there.
+  function loadPendingContext() {
+    if (pendingContext && !upcoming.some((e) => e.queued === "true")) {
+      setUpcoming(TRACKS[pendingContext.uri].map((t) => t.uri).filter((u) => u !== pendingContext.first));
+      pendingContext = null;
+    }
+  }
+  async function userStarts(playlistUri, firstTrack) {
+    const isNewContext = playlistUri !== context;
+    context = playlistUri;
+    player.data.item = { uri: firstTrack };
+    if (isNewContext) {
+      upcoming = upcoming.filter((e) => e.uid === "").map((e) => ({ uri: e.uri, uid: `q-${e.uri}`, queued: "true" }));
+      pendingContext = { uri: playlistUri, first: firstTrack };
+      loadPendingContext();
+    }
+    songListeners.forEach((fn) => fn());
+    await new Promise((r) => setTimeout(r, 900)); // the extension waits ~600 ms before checking
+  }
+
   return {
-    item, calls, storage, shuffleAll, window: sandbox.window,
+    item, calls, storage, shuffleAll, userStarts, window: sandbox.window,
+    get userQueue() { return [...userQueue]; },
+    get upcoming() { return upcoming.map((e) => e.uri); },
+    queueByHand: (uri) => userQueue.push(uri),
     get modal() { return modal; },
     get applied() { return [...applied].sort(); },
     get current() { return player.data.item.uri; },
@@ -251,4 +307,49 @@ test("fallback: a broken updateContext never blocks playback", async () => {
   assert.equal(x.window.shuffleWith.strategies().queue, "setQueue");
   assert.ok(ALL_OURS.includes(x.current));
   assert.ok(x.calls.includes("hide"));
+});
+
+test("setQueue leftovers carried into a new playlist are removed, so it loads normally", async () => {
+  const x = await load();
+  await x.shuffleAll();
+  await x.userStarts("spotify:playlist:other", "spotify:track:o1");
+  assert.deepEqual(x.upcoming, ["spotify:track:o2", "spotify:track:o3"], `upcoming: ${x.upcoming}`);
+  assert.ok(x.calls.some((c) => c.startsWith("removeFromQueue")));
+});
+
+test("leftovers of the addToQueue fallback are removed, the user's own queued track stays", async () => {
+  const x = await load({ break: ["setQueue-silent"] });
+  await x.shuffleAll();
+  assert.ok(x.userQueue.length > 0, "mix should sit in the user queue");
+  x.queueByHand("spotify:track:mine");
+  await x.userStarts("spotify:playlist:other", "spotify:track:o1");
+  assert.deepEqual(x.userQueue, ["spotify:track:mine"]);
+});
+
+test("without removeFromQueue: never clears when the user queued own tracks", async () => {
+  const x = await load({ break: ["setQueue-silent", "removeFromQueue"] });
+  await x.shuffleAll();
+  x.queueByHand("spotify:track:mine");
+  const clearsBefore = x.count("clearQueue");
+  await x.userStarts("spotify:playlist:other", "spotify:track:o1");
+  assert.equal(x.count("clearQueue"), clearsBefore);
+  assert.ok(x.userQueue.includes("spotify:track:mine"));
+});
+
+test("without removeFromQueue: clears when everything queued is ours", async () => {
+  const x = await load({ break: ["removeFromQueue"] });
+  await x.shuffleAll();
+  await x.userStarts("spotify:playlist:other", "spotify:track:o1");
+  assert.equal(x.count("clearQueue"), 1);
+  assert.deepEqual(x.upcoming, ["spotify:track:o2", "spotify:track:o3"]);
+});
+
+test("no cleanup while the mix is still playing", async () => {
+  const x = await load();
+  await x.shuffleAll();
+  const upcomingBefore = x.upcoming.length;
+  x.window.Spicetify.Player.next(); // next mix track, same context
+  await x.userStarts(x.context, x.current); // just a songchange inside the mix
+  assert.ok(!x.calls.some((c) => c.startsWith("removeFromQueue")));
+  assert.equal(x.upcoming.length, upcomingBefore - 1, "the rest of the mix must stay");
 });
