@@ -36,7 +36,8 @@ Each step (`library`, `tracks`, `queue`) has an ordered array of `{ name, run }`
 - Queue like the bundled `shuffle+.js`: `PlayerAPI._queue._client.setQueue({ nextTracks, prevTracks, queueRevision })` with a trailing `spotify:delimiter`, then `Spicetify.Player.next()`.
 
 ## Notes
-- Shuffle+ is LGPL-2.1, this repo is MIT: take approaches from it, don't copy code.
+- Shuffle+ is LGPL-2.1, this repo is MIT: take approaches from it, don't copy code. The only excerpt is `upstream/shuffle-plus.api.txt`, attributed in `upstream/README.md`.
+- The upstream watch must stay passive: read the public file, report only in this repo. Never open issues/PRs or comment on spicetify/cli automatically.
 - At startup only wait for `window.Spicetify` (not the bare `Spicetify`, that throws a ReferenceError) with `ContextMenu`, `PopupModal`, `URI`, `Platform`. Everything else is probed by the strategies.
 - Styling via Spotify CSS variables (`--spice-text`, `--spice-button`, `--spice-main-elevated`, `--spice-highlight`) so themes apply.
 - UI strings are English; the menu entry is "Shuffle with…".

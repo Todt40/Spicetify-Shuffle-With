@@ -129,4 +129,6 @@ npm run install:win    # after every change: copy + spicetify apply
 
 ## 📄 License
 
-[MIT](LICENSE). The queue-replacement approach follows the official [Shuffle+](https://github.com/spicetify/cli/blob/main/Extensions/shuffle%2B.js) extension by the Spicetify team (LGPL-2.1). No code is copied from it.
+[MIT](LICENSE). Credit to the Spicetify team: the queue-replacement approach follows their official [Shuffle+](https://github.com/spicetify/cli/blob/main/Extensions/shuffle%2B.js) extension (LGPL-2.1). The extension itself contains no code from it. The only excerpt is the reference snapshot in [`upstream/`](upstream/README.md), which keeps its original license.
+
+The upstream watch only reads that one public file once a week and reports to *this* repository. It never opens issues or pull requests anywhere else.
