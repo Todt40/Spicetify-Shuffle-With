@@ -43,19 +43,20 @@ spicetify backup apply
 
 Prerequisite: [Spicetify](https://spicetify.app/docs/getting-started) is installed and `spicetify apply` works.
 
-### With the script (recommended)
+### From a release (recommended)
 
-```powershell
-# Windows
-npm run install:win        # or: pwsh scripts/install.ps1
-```
+1. Download `shuffle-with-vX.Y.Z.zip` from the [latest release](https://github.com/Todt40/Spicetify-Shuffle-With/releases/latest) and unzip it.
+2. **Windows:** double-click `install.cmd`. **Linux / macOS:** `sh install.sh`
+3. Done. You can delete the unzipped folder afterwards.
+
+The installer copies `shuffle-with.js` into Spicetify's Extensions folder, enables it and runs `spicetify apply`. To update, download the new release and run it again.
+
+### From the repository
 
 ```sh
-# Linux / macOS
-npm run install:unix       # or: sh scripts/install.sh
+npm run install:win        # Windows
+npm run install:unix       # Linux / macOS
 ```
-
-The script copies `src/shuffle-with.js` into Spicetify's Extensions folder, registers the extension and runs `spicetify apply`.
 
 ### Manually
 
@@ -101,12 +102,16 @@ spicetify-shuffle-with/
 ├── test/
 │   └── shuffle-with.test.js      # runs the extension against a fake Spicetify, incl. broken APIs
 ├── scripts/
-│   ├── install.ps1 / install.sh  # install on Windows / Linux / macOS
+│   ├── install.cmd / .ps1 / .sh  # installers (Windows double-click / PowerShell / Linux, macOS)
+│   ├── build-release.sh          # builds the release zip into dist/
 │   └── upstream-api.sh           # extracts the API surface of Shuffle+
+├── release/
+│   └── README.md                 # short install guide that ships inside the zip
 ├── upstream/
 │   └── shuffle-plus.api.txt      # snapshot the upstream watch compares against
 ├── .github/workflows/
 │   ├── check.yml                 # CI: syntax check + tests
+│   ├── release.yml               # tag v* -> builds the zip and publishes a GitHub release
 │   └── upstream-watch.yml        # weekly: opens an issue when Shuffle+ changes
 ├── manifest.json                 # Spicetify Marketplace metadata
 └── package.json                  # npm scripts only, no dependencies
@@ -118,7 +123,18 @@ spicetify-shuffle-with/
 npm run check          # syntax check
 npm test               # tests, no Spotify needed (Node 20+)
 npm run install:win    # after every change: copy + spicetify apply
+npm run build          # build the release zip locally (dist/)
 ```
+
+### Releasing
+
+1. Bump the version in **both** `src/shuffle-with.js` (`// VERSION:`) and `package.json`.
+2. Commit, then tag and push:
+   ```sh
+   git tag v2.1.0
+   git push origin v2.1.0
+   ```
+3. The [release workflow](.github/workflows/release.yml) runs the tests, builds the zip and publishes the release with generated notes. It refuses to release if the tag and the versions don't match.
 
 **When the upstream watch opens an issue:** look at the diff, add the new way as the *first* strategy in `src/shuffle-with.js` (keep the old ones as fallbacks), add a test case, then refresh the snapshot with `npm run upstream` and close the issue.
 

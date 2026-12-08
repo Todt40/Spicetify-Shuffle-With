@@ -7,9 +7,10 @@ Custom Spicetify extension: right-click a playlist -> "Shuffle with…" -> modal
 ## Files
 - `src/shuffle-with.js`: the whole extension, vanilla JS, one file, no build step.
 - `test/shuffle-with.test.js`: `node:test` suite. Loads the extension in a `vm` context with a fake `Spicetify`/DOM and can break individual internals (`load({ break: [...] })`) to test the fallbacks.
-- `scripts/install.ps1` / `scripts/install.sh`: copy the extension, register it, run `spicetify apply`.
+- `scripts/install.cmd` (double-click wrapper) / `install.ps1` / `install.sh`: copy the extension, register it, run `spicetify apply`. They look for `shuffle-with.js` next to themselves first (release zip), then in `../src/` (repo).
+- `scripts/build-release.sh` + `release/README.md`: build `dist/shuffle-with-v<version>.zip` (extension, installers, LICENSE, short README). `release.yml` runs it on tags `v*` and publishes a GitHub release.
 - `scripts/upstream-api.sh` + `upstream/shuffle-plus.api.txt`: API surface of the official Shuffle+ and its snapshot.
-- `.github/workflows/check.yml` (syntax + tests), `.github/workflows/upstream-watch.yml` (weekly diff against Shuffle+, opens an issue labelled `upstream-change`).
+- `.github/workflows/check.yml` (syntax + tests), `.github/workflows/upstream-watch.yml` (weekly diff against Shuffle+, opens an issue labelled `upstream-change`), `.github/workflows/release.yml` (tag -> zip -> GitHub release).
 - `manifest.json`: Spicetify Marketplace metadata (`main` points to `src/shuffle-with.js`).
 
 ## Commands
@@ -18,7 +19,9 @@ npm run check          # node --check
 npm test               # node --test test/
 npm run install:win    # or install:unix; rerun after every change
 npm run upstream       # refresh the Shuffle+ snapshot
+npm run build          # release zip into dist/
 ```
+- Release: bump `// VERSION:` in `src/shuffle-with.js` **and** `package.json` (the build fails on mismatch), commit, `git tag vX.Y.Z && git push origin vX.Y.Z`.
 - Debugging: `spicetify enable-devtools`, then Ctrl+Shift+I in the client. Logs are prefixed `[shuffle-with]`. `shuffleWith.strategies()` / `shuffleWith.reset()` in the console.
 
 ## Architecture: strategies (self-healing)

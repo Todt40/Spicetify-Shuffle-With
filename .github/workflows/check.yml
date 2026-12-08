@@ -15,4 +15,5 @@ jobs:
           node-version: 20
       - run: npm run check
       - run: npm test
+      - run: npm run build
       - run: node -e "JSON.parse(require('fs').readFileSync('manifest.json','utf8'))"
