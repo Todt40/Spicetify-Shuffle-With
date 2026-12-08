@@ -37,6 +37,7 @@ Each step (`library`, `tracks`, `queue`) has an ordered array of `{ name, run }`
 - `Platform.PlaylistAPI.getContents(uri, { limit: 9999999 })`: without `limit` only the first page is returned. Filter `isPlayable === false` and `spotify:local`.
 - `Spicetify.PopupModal.display({ title, content, isLarge })` / `.hide()`: modal, content as a DOM element.
 - Queue like the bundled `shuffle+.js`: `PlayerAPI._queue._client.setQueue({ nextTracks, prevTracks, queueRevision })` with a trailing `spotify:delimiter`, then `Spicetify.Player.next()`.
+- Playing context like Shuffle+: `PlayerAPI.updateContext(getState().sessionId, { uri, url: "context://" + uri })` between filling the queue and `next()`. Spotify has only ONE context, so it is the right-clicked playlist (or the first ticked one if that was unticked). Cosmetic: `setPlayingContext` swallows errors and must never break playback.
 
 ## Notes
 - Shuffle+ is LGPL-2.1, this repo is MIT: take approaches from it, don't copy code. The only excerpt is `upstream/shuffle-plus.api.txt`, attributed in `upstream/README.md`.

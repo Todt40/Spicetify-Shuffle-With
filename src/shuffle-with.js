@@ -174,6 +174,21 @@
 
   const currentTrackUri = () => S.Player?.data?.item?.uri ?? S.Player?.data?.track?.uri;
 
+  // Marks a playlist as the playing context, so Spotify highlights it (green title, sidebar icon)
+  // instead of the previously playing one. Spotify only knows ONE context, so with several
+  // playlists we pick the right-clicked one. Cosmetic: a failure must never break playback.
+  function setPlayingContext(uri) {
+    if (!uri) return;
+    try {
+      const api = need(P.PlayerAPI, "PlayerAPI");
+      need(api.updateContext && api.getState, "PlayerAPI.updateContext");
+      const { sessionId } = api.getState();
+      api.updateContext(sessionId, { uri, url: `context://${uri}` });
+    } catch (e) {
+      console.warn(LOG, "could not set playing context", e);
+    }
+  }
+
   // Self-check: after skipping, one of our tracks must be playing. If Spotify silently ignored
   // the call (happens when internals change), throw, so the next strategy gets a turn.
   async function verifyPlaying(uris) {
@@ -193,7 +208,7 @@
     {
       // Same low-level path as the official Shuffle+ extension: fast even for thousands of tracks.
       name: "setQueue",
-      async run(uris) {
+      async run(uris, contextUri) {
         const { _queue, _client } = need(P.PlayerAPI?._queue, "PlayerAPI._queue");
         const { prevTracks, queueRevision } = need(_queue, "queue state");
         need(_client?.setQueue, "setQueue");
@@ -205,37 +220,40 @@
           provider: "context",
         }));
         await _client.setQueue({ nextTracks, prevTracks, queueRevision });
+        setPlayingContext(contextUri);
         S.Player.next();
         await verifyPlaying(uris);
       },
     },
     {
       name: "PlayerAPI.addToQueue",
-      async run(uris) {
+      async run(uris, contextUri) {
         const api = need(P.PlayerAPI, "PlayerAPI");
         need(api.clearQueue && api.addToQueue, "PlayerAPI queue methods");
         await api.clearQueue();
         await api.addToQueue(uris.map((uri) => ({ uri })));
+        setPlayingContext(contextUri);
         S.Player.next();
         await verifyPlaying(uris);
       },
     },
     {
       name: "Spicetify.addToQueue",
-      async run(uris) {
+      async run(uris, contextUri) {
         need(S.addToQueue, "Spicetify.addToQueue");
         await P.PlayerAPI?.clearQueue?.();
         await S.addToQueue(uris.map((uri) => ({ uri })));
+        setPlayingContext(contextUri);
         S.Player.next();
         await verifyPlaying(uris);
       },
     },
   ];
 
-  async function playTracks(uris) {
+  async function playTracks(uris, contextUri) {
     if (uris.length === 0) throw new Error("No playable tracks found");
     if (uris.length === 1) return S.Player.playUri(uris[0]);
-    return runStrategies("queue", queueStrategies, uris);
+    return runStrategies("queue", queueStrategies, uris, contextUri);
   }
 
   // ---------- Shuffle ----------
@@ -249,12 +267,12 @@
     return a;
   }
 
-  async function shuffleAndPlay(playlistUris, dedupe) {
+  async function shuffleAndPlay(playlistUris, dedupe, contextUri) {
     S.showNotification(`Loading ${plural(playlistUris.length, "playlist")}…`);
     const lists = await Promise.all(playlistUris.map(getPlaylistTrackUris));
     let tracks = lists.flat();
     if (dedupe) tracks = [...new Set(tracks)];
-    await playTracks(fisherYates(tracks));
+    await playTracks(fisherYates(tracks), contextUri);
     S.showNotification(
       `Shuffled ${plural(tracks.length, "track")} from ${plural(playlistUris.length, "playlist")}`
     );
@@ -353,7 +371,9 @@
     button.addEventListener("click", async () => {
       button.disabled = true;
       try {
-        await shuffleAndPlay([...selected], dedupe.checked);
+        // Shown as "playing": the right-clicked playlist, or the first ticked one if it was unticked.
+        const contextUri = preselected.find((uri) => selected.has(uri)) ?? [...selected][0];
+        await shuffleAndPlay([...selected], dedupe.checked, contextUri);
         S.PopupModal.hide();
       } catch (e) {
         console.error(LOG, e);

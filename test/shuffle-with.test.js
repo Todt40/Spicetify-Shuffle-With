@@ -74,6 +74,11 @@ async function load(opts = {}, storage = fakeStorage()) {
       PlayerAPI: {
         clearQueue: async () => { queued = []; calls.push("clearQueue"); },
         addToQueue: async (list) => { queued = list.map((t) => t.uri); calls.push("PlayerAPI.addToQueue"); },
+        getState: () => ({ sessionId: "session-1" }),
+        updateContext(sessionId, ctx) {
+          if (broken.has("updateContext")) throw new Error("updateContext is not a function");
+          calls.push(`updateContext ${sessionId} ${ctx.uri} ${ctx.url}`);
+        },
         _queue: {
           _queue: { prevTracks: [], queueRevision: "r" },
           _client: {
@@ -96,13 +101,17 @@ async function load(opts = {}, storage = fakeStorage()) {
   await new Promise((r) => setTimeout(r, 10));
 
   // Right-click playlist z, then tick everything in the modal and hit "Shuffle".
-  async function shuffleAll() {
+  // untick: playlist URIs to untick before shuffling.
+  async function shuffleAll({ untick = [] } = {}) {
     await item.onClick(["spotify:playlist:z"]);
     const list = modal.content.children[2];
-    for (const row of list.children) {
+    const rows = list.children;
+    const uris = ["spotify:playlist:z", "spotify:playlist:a", "spotify:playlist:b"]; // modal order
+    rows.forEach((row, i) => {
       const cb = row.children[0];
-      if (!cb.checked) { cb.checked = true; cb.listeners.change(); }
-    }
+      const want = !untick.includes(uris[i]);
+      if (cb.checked !== want) { cb.checked = want; cb.listeners.change(); }
+    });
     await modal.content.children[3].children[1].listeners.click();
   }
 
@@ -155,5 +164,26 @@ test("self-heals when setQueue is silently ignored", async () => {
   assert.ok(x.calls.includes("setQueue"));
   assert.ok(x.calls.includes("PlayerAPI.addToQueue"));
   assert.equal(x.window.shuffleWith.strategies().queue, "PlayerAPI.addToQueue");
+  assert.ok(x.calls.includes("hide"));
+});
+
+test("marks the right-clicked playlist as playing, before skipping (like Shuffle+)", async () => {
+  const x = await load();
+  await x.shuffleAll();
+  const ctx = x.calls.indexOf("updateContext session-1 spotify:playlist:z context://spotify:playlist:z");
+  assert.ok(ctx !== -1, "updateContext not called with the clicked playlist");
+  assert.ok(ctx > x.calls.indexOf("setQueue") && ctx < x.calls.indexOf("next"));
+});
+
+test("falls back to the first ticked playlist when the clicked one was unticked", async () => {
+  const x = await load();
+  await x.shuffleAll({ untick: ["spotify:playlist:z"] });
+  assert.ok(x.calls.some((c) => c.startsWith("updateContext session-1 spotify:playlist:a ")));
+});
+
+test("a broken updateContext never blocks playback", async () => {
+  const x = await load({ break: ["updateContext"] });
+  await x.shuffleAll();
+  assert.equal(x.window.shuffleWith.strategies().queue, "setQueue");
   assert.ok(x.calls.includes("hide"));
 });
