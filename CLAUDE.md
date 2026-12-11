@@ -63,4 +63,4 @@ Only one playlist can be Spotify's playing context. After a shuffle, `markMixed(
 - UI strings are English; the menu entry is "Shuffle with…".
 
 ## TODO / ideas
-See "TODO & ideas" in README.md (contribute the leftover fix to Shuffle+, weighting, more sources). An upstream PR to spicetify/cli is opened by the user by hand, never automatically.
+See "TODO & ideas" in README.md (weighting, more sources). The Shuffle+ leftover fix was submitted upstream by hand (fork: `../spicetify-cli`). An upstream PR to spicetify/cli is opened by the user by hand, never automatically.
