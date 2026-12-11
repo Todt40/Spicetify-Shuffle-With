@@ -45,6 +45,12 @@ Measured on 1.3.12, also affects Shuffle+: after a shuffle, starting another pla
 - Each cleanup run works on the `leftovers` object it started with (passed as `armed` through `ourQueuedEntries`, `removeInRounds` and the removal strategies) and stops once a new shuffle replaced it (`superseded(armed)`); it only disarms if nothing newer is armed. Otherwise an old run could clear a newer mix's tracking and markers, or remove its addToQueue entries (CodeRabbit found the same race in the Shuffle+ PR).
 - Never touch unflagged entries (real tracks of the new playlist, even if they were in the mix) or the user's own queued tracks.
 
+## Performance (measured 2026-12-11, 1721-track mix)
+- The modal prefetches tracks: the right-clicked playlist when it opens, every other one when ticked (`loadTracks` cache per modal; a failed prefetch gets one fresh try on Shuffle). Tracks were ready 2-250 ms after the click.
+- The modal closes via `onStarted` as soon as the music plays (playlist started after 0.3-1.5 s); Spotify needs another 1.2-4.5 s to show a big queue, which is still verified in the background.
+- setQueue error 3 is retried as soon as `queueRevision` changes (at most 300 ms).
+- Cleanup: Spotify flags leftovers in steps (3, then 80), so cleanup waits until the count is stable (`waitUntilStable`). A round counts as progress when the sent uids are gone OR the entries changed; rounds are bounded by the mix size. About 1 s for 100 leftovers (2 rounds), almost all Spotify time.
+
 ## Sidebar markers
 Only one playlist can be Spotify's playing context. After a shuffle, `markMixed(uris)` adds a `.sw-mixed-mark` shuffle icon to the sidebar title of every other mixed playlist. Title lookup is an ordered selector list (`[id="listrow-title-<uri>"]` for Your Library 1.2+, then older/generic `a[href="/playlist/<id>"]`), re-applied by a debounced `MutationObserver` because the sidebar is a virtualized React list. `clearMarks()` runs when the cleanup detects the user left the mix, in `disarmCleanup()`, and before a new shuffle. Every DOM step goes through `quietly()`: it must never throw into the shuffle. Not yet verified in the real client; `shuffleWith.marked()` shows the marked URIs.
 

@@ -249,7 +249,6 @@
         // Seen after a Spotify update: error 3 right after the playlist was started, while Spotify
         // was still updating its queue, so the revision we sent was already outdated. A rejected
         // setQueue changes nothing, so retrying with the fresh revision is safe.
-        const t0 = Date.now();
         for (let attempt = 1; ; attempt++) {
           const { prevTracks, queueRevision } = q._queue; // read fresh every attempt
           const res = await q._client.setQueue({ nextTracks, prevTracks, queueRevision });
@@ -259,9 +258,7 @@
           // Retry as soon as Spotify has moved to a new revision, at the latest after 300 ms.
           await waitFor(() => q._queue?.queueRevision !== queueRevision, 300, 25);
         }
-        const t1 = Date.now();
         await waitForQueue(uris);
-        console.info(LOG, `timing: setQueue accepted after ${t1 - t0} ms, visible after ${Date.now() - t1} ms more`);
       },
     },
     {
@@ -308,10 +305,8 @@
     try {
       const api = need(P.PlayerAPI, "PlayerAPI");
       need(api.play, "PlayerAPI.play");
-      const t0 = Date.now();
       await api.play({ uri: context.uri }, {}, { skipTo: { uri: ordered[0] } });
       const started = await waitFor(() => currentTrackUri() === ordered[0] && currentContextUri() === context.uri, 4000);
-      console.info(LOG, `timing: playlist started after ${Date.now() - t0} ms${started ? "" : " (timed out)"}`);
       if (!started) {
         if (currentTrackUri() !== ordered[0]) {
           throw new Error(`playlist did not start (playing ${currentTrackUri()}, context ${currentContextUri()})`);
@@ -461,9 +456,7 @@
       if (superseded(armed)) return; // a new shuffle started: its queue is not ours to touch
       const items = ourQueuedEntries(armed); // always what is left NOW (an earlier strategy may have done some)
       if (!items.length) return;
-      const t0 = Date.now();
       await remove(items);
-      const t1 = Date.now();
       const sent = new Set(items.map((i) => i.uid));
       const sentKey = items.map((i) => i.uid).join();
       // Progress: what we sent is gone, or Spotify changed the entries (e.g. flagged more of the
@@ -472,8 +465,6 @@
         const now = ourQueuedEntries(armed);
         return !now.some((e) => sent.has(e.uid)) || now.map((e) => e.uid).join() !== sentKey;
       }, 2000, 50);
-      armed.rounds = round;
-      console.info(LOG, `timing: round ${round} removed ${items.length}, call ${t1 - t0} ms, applied after ${Date.now() - t1} ms more`);
       if (!progressed) break;
     }
     await waitUntilRemoved(armed, 0);
@@ -530,9 +521,7 @@
       const ours = ourQueuedEntries(armed);
       if (ours.length && !superseded(armed)) {
         console.info(LOG, `you started something else, removing ${plural(ours.length, "leftover track")} of the mix`);
-        const t0 = Date.now();
         await runStrategies("cleanup", removalStrategies, armed);
-        console.info(LOG, `timing: leftovers removed in ${Date.now() - t0} ms (${plural(armed.rounds ?? 1, "round")})`);
       }
       // Nothing (left) to clean: the mix played out or was removed. Never disarm a newer mix.
       if (!superseded(armed)) disarmCleanup();
@@ -649,16 +638,13 @@
 
   // loadTracks: uri -> Promise<[trackUri]>, usually the modal's prefetching loader.
   async function shuffleAndPlay(playlistUris, dedupe, contextUri, loadTracks = getPlaylistTrackUris, onStarted) {
-    const t0 = Date.now();
     S.showNotification(`Loading ${plural(playlistUris.length, "playlist")}…`);
     const lists = await Promise.all(playlistUris.map(loadTracks));
     let tracks = lists.flat();
     if (dedupe) tracks = [...new Set(tracks)];
     const i = playlistUris.indexOf(contextUri);
     const context = i >= 0 ? { uri: contextUri, tracks: new Set(lists[i]) } : null;
-    const t1 = Date.now();
     await playTracks(fisherYates(tracks), context, onStarted);
-    console.info(LOG, `timing: tracks ready after ${t1 - t0} ms, playing after ${Date.now() - t1} ms more (${plural(tracks.length, "track")})`);
     // The playing context already has Spotify's highlight; mark the rest of the mix ourselves.
     if (tracks.length > 1) markMixed(playlistUris.filter((uri) => uri !== currentContextUri()));
     S.showNotification(
