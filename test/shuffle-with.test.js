@@ -64,6 +64,8 @@ function fakeStorage() {
 //   "updateContext"             updateContext throws
 //   "updateContext-drops-queue" the first updateContext replaces the queue with context tracks
 //   "removeFromQueue-partial"   removeFromQueue only removes the first of the given entries
+//   "queue-window"              nextTracks only exposes the first queued entry (long queues are paged)
+//   "setQueue-stale-once"       the first setQueue is rejected with error 3 (outdated revision)
 // opts.sidebar: playlist URIs shown in the fake sidebar (enables the marker DOM)
 async function load(opts = {}) {
   const broken = new Set(opts.break ?? []);
@@ -80,7 +82,7 @@ async function load(opts = {}) {
   const songListeners = [];
   let applied = []; // the last list we put into the queue
   let context = "spotify:playlist:previous";
-  let raced = false, contextDropped = false;
+  let raced = false, contextDropped = false, staleDone = false;
   const player = { data: { item: { uri: "spotify:track:old" } } };
 
   const fill = (uris, source) => { applied = uris; userQueue = [...uris]; calls.push(source); };
@@ -166,7 +168,9 @@ async function load(opts = {}) {
             prevTracks: [],
             queueRevision: 7n,
             get nextTracks() {
-              return [...entries(userQueue, (u) => `q-${u}`, "true"), ...upcoming].map((e) => ({
+              let list = [...entries(userQueue, (u) => `q-${u}`, "true"), ...upcoming];
+              if (broken.has("queue-window")) { let seen = 0; list = list.filter((e) => e.queued !== "true" || seen++ < 1); }
+              return list.map((e) => ({
                 contextTrack: { uri: e.uri, uid: e.uid, metadata: { is_queued: e.queued } }, provider: "context",
               }));
             },
@@ -175,6 +179,7 @@ async function load(opts = {}) {
           _client: {
             async setQueue(q) {
               calls.push("setQueue");
+              if (broken.has("setQueue-stale-once") && !staleDone) { staleDone = true; return { error: 3, reasons: "" }; }
               const uris = q.nextTracks.map((t) => t.contextTrack.uri).filter((u) => u !== "spotify:delimiter");
               // Applied asynchronously, like on Spotify 1.3.12. "silent": accepted but never applied.
               if (!broken.has("setQueue-silent")) setTimeout(() => { applied = uris; setUpcoming(uris, () => ""); }, 150);
@@ -425,5 +430,23 @@ test("cleanup: a fallback only handles what the previous strategy left, and may 
   await x.userStarts("spotify:playlist:other", "spotify:track:o1");
   await new Promise((r) => setTimeout(r, 2500)); // the first strategy waits up to 2 s for the rest
   assert.equal(x.count("clearQueue"), 1, "everything left is ours, so clearing is allowed");
+  assert.deepEqual(x.upcoming, ["spotify:track:o2", "spotify:track:o3"]);
+});
+
+test("setQueue rejected once (outdated revision) is retried instead of falling back", async () => {
+  const x = await load({ break: ["setQueue-stale-once"] });
+  await x.shuffleAll();
+  assert.equal(x.window.shuffleWith.strategies().queue, "setQueue");
+  assert.equal(x.count("setQueue"), 2);
+  assert.equal(x.current, "spotify:track:9");
+});
+
+test("cleanup: a paged queue is removed in rounds by the first strategy", async () => {
+  const x = await load({ break: ["queue-window"] });
+  await x.shuffleAll();
+  await x.userStarts("spotify:playlist:other", "spotify:track:o1");
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(x.window.shuffleWith.strategies().cleanup, "PlayerAPI.removeFromQueue");
+  assert.ok(x.count("removeFromQueue 1") >= 2, "one entry per round");
   assert.deepEqual(x.upcoming, ["spotify:track:o2", "spotify:track:o3"]);
 });

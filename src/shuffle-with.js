@@ -225,9 +225,8 @@
       // Same low-level path as the official Shuffle+ extension: fast even for thousands of tracks.
       name: "setQueue",
       async run(uris) {
-        const { _queue, _client } = need(P.PlayerAPI?._queue, "PlayerAPI._queue");
-        const { prevTracks, queueRevision } = need(_queue, "queue state");
-        need(_client?.setQueue, "setQueue");
+        const q = need(P.PlayerAPI?._queue, "PlayerAPI._queue");
+        need(q._queue && q._client?.setQueue, "setQueue");
         // "spotify:delimiter" marks the end, so Spotify does not append context tracks afterwards.
         const nextTracks = [...uris, "spotify:delimiter"].map((uri) => ({
           contextTrack: { uri, uid: "", metadata: { is_queued: "false" } },
@@ -235,8 +234,17 @@
           blocked: [],
           provider: "context",
         }));
-        const res = await _client.setQueue({ nextTracks, prevTracks, queueRevision });
-        if (res?.error) throw new Error(`setQueue returned error ${res.error} ${res.reasons ?? ""}`);
+        // Seen after a Spotify update: error 3 right after the playlist was started, while Spotify
+        // was still updating its queue, so the revision we sent was already outdated. A rejected
+        // setQueue changes nothing, so retrying with the fresh revision is safe.
+        for (let attempt = 1; ; attempt++) {
+          const { prevTracks, queueRevision } = q._queue; // read fresh every attempt
+          const res = await q._client.setQueue({ nextTracks, prevTracks, queueRevision });
+          if (!res?.error) break;
+          if (attempt === 3) throw new Error(`setQueue returned error ${res.error} ${res.reasons ?? ""}`);
+          console.warn(LOG, `setQueue returned error ${res.error}, retrying with the current queue revision`);
+          await sleep(300);
+        }
         await waitForQueue(uris);
       },
     },
@@ -392,14 +400,28 @@
     ours: !!leftovers?.uris.has(t?.contextTrack?.uri ?? t?.uri),
   });
 
-  async function waitUntilRemoved() {
-    if (await waitFor(() => ourQueuedEntries().length === 0, 2000)) return;
+  async function waitUntilRemoved(timeoutMs = 2000) {
+    if (await waitFor(() => ourQueuedEntries().length === 0, timeoutMs)) return;
     const left = ourQueuedEntries();
     const raw = rawNext() ?? [];
     const details = raw.filter((t) => left.some((l) => l.uid === t?.contextTrack?.uid)).slice(0, 3).map(describeEntry);
     throw new Error(`${plural(left.length, "track")} still queued, e.g. ${JSON.stringify(details)}`);
   }
 
+  // Measured: Spotify only exposes part of a long queue. Removing 80 entries made the next 20 of
+  // ours slide into view with new uids. So remove in rounds, re-reading the queue each time, as long
+  // as every round makes progress.
+  async function removeInRounds(remove) {
+    for (let round = 0; round < 20; round++) {
+      const items = ourQueuedEntries(); // always what is left NOW (an earlier strategy may have done some)
+      if (!items.length) return;
+      await remove(items);
+      const sent = new Set(items.map((i) => i.uid));
+      const progressed = await waitFor(() => !ourQueuedEntries().some((e) => sent.has(e.uid)), 2000);
+      if (!progressed) break;
+    }
+    await waitUntilRemoved(0);
+  }
 
   const removalStrategies = [
     {
@@ -407,21 +429,14 @@
       async run() {
         const api = need(P.PlayerAPI, "PlayerAPI");
         need(api.removeFromQueue, "PlayerAPI.removeFromQueue");
-        // A previous strategy may have removed some already: always work on what is left NOW.
-        const items = ourQueuedEntries();
-        if (!items.length) return;
-        await api.removeFromQueue(items);
-        await waitUntilRemoved();
+        await removeInRounds((items) => api.removeFromQueue(items));
       },
     },
     {
       name: "Spicetify.removeFromQueue",
       async run() {
         need(S.removeFromQueue, "Spicetify.removeFromQueue");
-        const items = ourQueuedEntries();
-        if (!items.length) return;
-        await S.removeFromQueue(items);
-        await waitUntilRemoved();
+        await removeInRounds((items) => S.removeFromQueue(items));
       },
     },
     {

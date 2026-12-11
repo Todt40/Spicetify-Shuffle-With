@@ -33,6 +33,7 @@ Each step (`library`, `tracks`, `queue`) has an ordered array of `{ name, run }`
   2. `playViaQueue` (fallback, also when no context track is in the mix): fill queue -> `setPlayingContext` (relabel) -> refill if that replaced the queue -> `Player.next()` -> one correction skip if it landed on a foreign track while ours is still upcoming.
 - `waitForQueue` distinguishes an **empty** queue (readable, fail) from an **unreadable** one (internals moved, skip the check): `queueReadable()` = any of the upcoming lists is an array.
 - Measured on Spotify 1.3.12: `setQueue` returns `{ error: 0 }` but is applied **asynchronously**; skipping immediately plays the old next track. `_queue.queueRevision` is a `BigInt` (don't `JSON.stringify` it).
+- After the Spotify update of 2026-12-11, `setQueue` right after `playInContext` returned `{ error: 3 }` (most likely an outdated `queueRevision`). The strategy re-reads the revision and retries up to 3 times; a rejected `setQueue` changes nothing, so this stays side-effect free.
 - Order: what Shuffle+ uses -> older `sp://` Cosmos endpoints -> public Web API via `CosmosAsync` (`https://api.spotify.com/v1/...`).
 - When Spotify breaks something: add the new way as the **first** strategy, keep the old ones, add a test with `break: [...]`.
 
@@ -40,6 +41,7 @@ Each step (`library`, `tracks`, `queue`) has an ordered array of `{ name, run }`
 Measured on 1.3.12, also affects Shuffle+: after a shuffle, starting another playlist does NOT drop the mix. Spotify carries the remaining mix entries over as queued entries (`contextTrack.metadata.is_queued === "true"`, new `q…` uids), labels them "Next from: <new playlist>", and never loads the new playlist's own tracks. `setQueue([])` and replaying the context do not help.
 - Verified fix: `PlayerAPI.removeFromQueue([{ uri, uid }])` with exactly those entries; Spotify then loads the new playlist.
 - `armCleanup(uris, before)` after every shuffle; a `songchange` listener waits 600 ms, and if the context changed or a non-mix track plays (that isn't `before`, i.e. the previous button) it removes entries from `_queue._queue.nextTracks` that are **ours AND flagged queued**. Strategies: `PlayerAPI.removeFromQueue` -> `Spicetify.removeFromQueue` -> `clearQueue` (only if everything queued is ours).
+- Measured after the Spotify update of 2026-12-11: Spotify only exposes part of a long queue in `nextTracks`. Removing 80 entries left 20 more of ours with new uids. `removeInRounds` therefore re-reads and removes again while each round makes progress; every removal strategy works on the entries left NOW, never on a list read earlier.
 - Never touch unflagged entries (real tracks of the new playlist, even if they were in the mix) or the user's own queued tracks.
 
 ## Sidebar markers
