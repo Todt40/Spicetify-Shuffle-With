@@ -433,10 +433,13 @@
       if (superseded(armed)) return; // a new shuffle started: its queue is not ours to touch
       const items = ourQueuedEntries(armed); // always what is left NOW (an earlier strategy may have done some)
       if (!items.length) return;
+      const t0 = Date.now();
       await remove(items);
+      const t1 = Date.now();
       const sent = new Set(items.map((i) => i.uid));
       const progressed = await waitFor(() => !ourQueuedEntries(armed).some((e) => sent.has(e.uid)), 2000, 50);
       armed.rounds = round;
+      console.info(LOG, `timing: round ${round} removed ${items.length}, call ${t1 - t0} ms, applied after ${Date.now() - t1} ms more`);
       if (!progressed) break;
     }
     await waitUntilRemoved(armed, 0);
