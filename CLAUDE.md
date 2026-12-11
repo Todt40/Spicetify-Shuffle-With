@@ -22,14 +22,30 @@ npm run upstream       # refresh the Shuffle+ snapshot
 npm run build          # release zip into dist/
 ```
 - Release: bump `// VERSION:` in `src/shuffle-with.js` **and** `package.json` (the build fails on mismatch), commit, `git tag vX.Y.Z && git push origin vX.Y.Z`.
-- Debugging: `spicetify enable-devtools`, then Ctrl+Shift+I in the client. Logs are prefixed `[shuffle-with]`. `shuffleWith.strategies()` / `shuffleWith.reset()` in the console.
+- Debugging: `spicetify enable-devtools`, then Ctrl+Shift+I in the client. Logs are prefixed `[shuffle-with]`. `shuffleWith.strategies()` in the console shows the strategy each step used last. Every shuffle logs `context: A -> B` and `playing <uri> (ours|NOT ours), context <uri>`.
 
 ## Architecture: strategies (self-healing)
-Each step (`library`, `tracks`, `queue`) has an ordered array of `{ name, run }` strategies run through `runStrategies(task, strategies, ...args)`: the first one that does not throw wins and is stored in `localStorage` (`shuffle-with:strategy:<task>`) and tried first next time.
+Each step (`library`, `tracks`, `queue`) has an ordered array of `{ name, run }` strategies run through `runStrategies(task, strategies, ...args)`: always in that order, the first one that does not throw wins. Nothing is persisted (an earlier version stored the winner in `localStorage` and got stuck on a fallback after one false failure; the startup code deletes those old keys).
 - A strategy must **throw** when its API is missing or the response has an unexpected shape (use `need(...)`); never return garbage.
-- Queue strategies call `verifyPlaying(uris)` afterwards: if none of our tracks plays within ~3 s it throws, so silently ignored calls fall through. If the current track can't be read at all, verification is skipped.
+- A failing strategy must be **side-effect free**. Queue strategies therefore only fill the queue and `waitForQueue(uris)` until Spotify shows `uris[0]` as upcoming (`_queueState.nextUp/queued`, `Spicetify.Queue`); they never skip. If the queue can't be read at all, verification is skipped.
+- `playTracks(uris, context)` with `context = { uri, tracks: Set }` of the right-clicked playlist:
+  1. `playInContext` (preferred): move the first mix track that belongs to the context to the front, `PlayerAPI.play({ uri: context.uri }, {}, { skipTo: { uri } })`, wait until that track plays, then fill the queue with the rest. No skip. The playlist is then the genuine context, which is what makes Spotify highlight it.
+  2. `playViaQueue` (fallback, also when no context track is in the mix): fill queue -> `setPlayingContext` (relabel) -> refill if that replaced the queue -> `Player.next()` -> one correction skip if it landed on a foreign track while ours is still upcoming.
+- `waitForQueue` distinguishes an **empty** queue (readable, fail) from an **unreadable** one (internals moved, skip the check): `queueReadable()` = any of the upcoming lists is an array.
+- Measured on Spotify 1.3.12: `setQueue` returns `{ error: 0 }` but is applied **asynchronously**; skipping immediately plays the old next track. `_queue.queueRevision` is a `BigInt` (don't `JSON.stringify` it).
+- After the Spotify update of 2026-12-11, `setQueue` right after `playInContext` returned `{ error: 3 }` (most likely an outdated `queueRevision`). The strategy re-reads the revision and retries up to 3 times; a rejected `setQueue` changes nothing, so this stays side-effect free.
 - Order: what Shuffle+ uses -> older `sp://` Cosmos endpoints -> public Web API via `CosmosAsync` (`https://api.spotify.com/v1/...`).
 - When Spotify breaks something: add the new way as the **first** strategy, keep the old ones, add a test with `break: [...]`.
+
+## Leftover cleanup
+Measured on 1.3.12, also affects Shuffle+: after a shuffle, starting another playlist does NOT drop the mix. Spotify carries the remaining mix entries over as queued entries (`contextTrack.metadata.is_queued === "true"`, new `q…` uids), labels them "Next from: <new playlist>", and never loads the new playlist's own tracks. `setQueue([])` and replaying the context do not help.
+- Verified fix: `PlayerAPI.removeFromQueue([{ uri, uid }])` with exactly those entries; Spotify then loads the new playlist.
+- `armCleanup(uris, before)` after every shuffle; a `songchange` listener waits 600 ms, and if the context changed or a non-mix track plays (that isn't `before`, i.e. the previous button) it removes entries from `_queue._queue.nextTracks` that are **ours AND flagged queued**. Strategies: `PlayerAPI.removeFromQueue` -> `Spicetify.removeFromQueue` -> `clearQueue` (only if everything queued is ours).
+- Measured after the Spotify update of 2026-12-11: Spotify only exposes part of a long queue in `nextTracks`. Removing 80 entries left 20 more of ours with new uids. `removeInRounds` therefore re-reads and removes again while each round makes progress; every removal strategy works on the entries left NOW, never on a list read earlier.
+- Never touch unflagged entries (real tracks of the new playlist, even if they were in the mix) or the user's own queued tracks.
+
+## Sidebar markers
+Only one playlist can be Spotify's playing context. After a shuffle, `markMixed(uris)` adds a `.sw-mixed-mark` shuffle icon to the sidebar title of every other mixed playlist. Title lookup is an ordered selector list (`[id="listrow-title-<uri>"]` for Your Library 1.2+, then older/generic `a[href="/playlist/<id>"]`), re-applied by a debounced `MutationObserver` because the sidebar is a virtualized React list. `clearMarks()` runs when the cleanup detects the user left the mix, in `disarmCleanup()`, and before a new shuffle. Every DOM step goes through `quietly()`: it must never throw into the shuffle. Not yet verified in the real client; `shuffleWith.marked()` shows the marked URIs.
 
 ## APIs used
 - `Spicetify.ContextMenu.Item(name, onClick, shouldAdd, icon).register()`: only when all selected URIs are playlists (`URI.Type.PLAYLIST` / `PLAYLIST_V2`).
@@ -37,6 +53,7 @@ Each step (`library`, `tracks`, `queue`) has an ordered array of `{ name, run }`
 - `Platform.PlaylistAPI.getContents(uri, { limit: 9999999 })`: without `limit` only the first page is returned. Filter `isPlayable === false` and `spotify:local`.
 - `Spicetify.PopupModal.display({ title, content, isLarge })` / `.hide()`: modal, content as a DOM element.
 - Queue like the bundled `shuffle+.js`: `PlayerAPI._queue._client.setQueue({ nextTracks, prevTracks, queueRevision })` with a trailing `spotify:delimiter`, then `Spicetify.Player.next()`.
+- Playing context: Spotify has only ONE, so it is the right-clicked playlist (or the first ticked one if that was unticked). Measured on 1.3.12: `PlayerAPI.updateContext` (what Shuffle+ uses) is **ignored**, the context snaps back after `next()`. That is why `playInContext` really starts the playlist. `setPlayingContext` (updateContext) is only kept in the fallback, swallows errors and must never break playback.
 
 ## Notes
 - Shuffle+ is LGPL-2.1, this repo is MIT: take approaches from it, don't copy code. The only excerpt is `upstream/shuffle-plus.api.txt`, attributed in `upstream/README.md`.
@@ -45,5 +62,5 @@ Each step (`library`, `tracks`, `queue`) has an ordered array of `{ name, run }`
 - Styling via Spotify CSS variables (`--spice-text`, `--spice-button`, `--spice-main-elevated`, `--spice-highlight`) so themes apply.
 - UI strings are English; the menu entry is "Shuffle with…".
 
-## Ideas
-- Weighting per playlist so small playlists don't get drowned out.
+## TODO / ideas
+See "TODO & ideas" in README.md (contribute the leftover fix to Shuffle+, weighting, more sources). An upstream PR to spicetify/cli is opened by the user by hand, never automatically.

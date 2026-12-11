@@ -16,6 +16,7 @@ Spotify can only shuffle one playlist at a time. *Shuffle With* adds an entry to
 - **Remove duplicates** (optional, on by default)
 - Works with **other people's playlists** that aren't saved in your library
 - Local files and unavailable tracks are skipped automatically
+- **Cleans up after itself:** start another playlist and the rest of the mix disappears from the queue (Spotify, and Shuffle+, would otherwise keep it). Tracks you queued yourself stay
 - Follows your **theme** through Spicetify's CSS variables
 - **Self-healing:** survives most Spotify updates without you touching anything (see below)
 
@@ -29,8 +30,9 @@ Spicetify extensions rely on Spotify's *internal* APIs, which change without not
 | Load tracks | `Platform.PlaylistAPI` | `sp://core-playlist/v1/playlist/…/rows` | `/v1/playlists/{id}/tracks` |
 | Replace queue | `PlayerAPI._queue._client.setQueue` | `PlayerAPI.addToQueue` | `Spicetify.addToQueue` |
 
-- The **first strategy that works wins** and is remembered (localStorage), so later runs go straight to it.
-- Replacing the queue is **verified**: if Spotify silently ignores the call, the next strategy takes over.
+- They always run in that order and the **first one that works wins**. Nothing is remembered, so a one-off hiccup never pins you to a worse fallback.
+- Filling the queue is **verified before anything happens to playback**: the extension waits until Spotify actually shows the new queue and only then skips once. If Spotify silently ignores a call, the next strategy takes over and your playback stays untouched.
+- The right-clicked playlist is **really started** (at one of its tracks from the mix) and the rest of the mix replaces everything after it, so Spotify shows it as playing. Spotify only supports one playing context, so with several playlists the right-clicked one is shown. If starting it fails, the extension falls back to filling the queue and skipping into it.
 - A weekly **[upstream watch](.github/workflows/upstream-watch.yml)** compares the API calls of the official [Shuffle+](https://github.com/spicetify/cli/blob/main/Extensions/shuffle%2B.js) extension, which the Spicetify team fixes after each breaking Spotify release, with a [snapshot](upstream/shuffle-plus.api.txt). When they change, an issue with the diff opens here automatically.
 
 **What it can't fix:** when a Spotify update removes Spicetify itself (the client looks vanilla again, no extensions at all), reapply Spicetify:
@@ -87,8 +89,7 @@ spicetify apply
 Enable DevTools with `spicetify enable-devtools`, then press `Ctrl+Shift+I` in the client. All logs are prefixed with `[shuffle-with]`. In the console:
 
 ```js
-shuffleWith.strategies()  // which strategy each step currently uses
-shuffleWith.reset()       // forget them and probe again from the top
+shuffleWith.strategies()  // which strategy each step used last
 ```
 
 If a step reports *"all strategies broke"*, please [open an issue](https://github.com/Todt40/Spicetify-Shuffle-With/issues) with the console output.
@@ -138,7 +139,14 @@ npm run build          # build the release zip locally (dist/)
 
 **When the upstream watch opens an issue:** look at the diff, add the new way as the *first* strategy in `src/shuffle-with.js` (keep the old ones as fallbacks), add a test case, then refresh the snapshot with `npm run upstream` and close the issue.
 
-## 💡 Ideas
+## 📝 TODO & ideas
+
+### TODO
+
+- [x] **Show every mixed playlist as playing.** Spotify only supports one playing context, so the right-clicked playlist gets Spotify's own highlight and the other mixed playlists get a small shuffle icon next to their name in the sidebar. It disappears when you start something else or shuffle again. If Spotify changes its sidebar, the icon simply doesn't show; the shuffle keeps working.
+- [ ] **Contribute the leftover fix to Shuffle+.** Shuffle+ leaves the rest of its shuffle in the queue when you start another playlist (seen on Spotify 1.3.12). Check whether it is still unfixed in [spicetify/cli](https://github.com/spicetify/cli/blob/main/Extensions/shuffle%2B.js); if so, port our cleanup (remove entries flagged `is_queued: "true"` with `PlayerAPI.removeFromQueue`) and open a pull request there by hand. Checked 2026-12-11: still unfixed upstream (no `removeFromQueue`/`songchange` handling in `shuffle+.js`); a patch is prepared, the pull request is still to be opened by hand.
+
+### Ideas
 
 - Weighting per playlist, so small playlists don't get drowned out in the mix
 - Liked Songs and albums as additional sources
