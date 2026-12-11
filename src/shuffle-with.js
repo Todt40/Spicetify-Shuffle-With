@@ -296,7 +296,7 @@
   // replace everything after it with the rest of the mix. The playlist is then the genuine playing
   // context, so Spotify highlights it. (updateContext alone is ignored by Spotify 1.3.12.)
   // Returns false (and leaves the rest to the fallback) if it cannot do that.
-  async function playInContext(uris, context) {
+  async function playInContext(uris, context, onStarted) {
     // The first track has to belong to the context. Moving one of its tracks to the front only
     // affects which track plays first; the rest of the order stays the Fisher-Yates shuffle.
     const i = uris.findIndex((u) => context.tracks.has(u));
@@ -318,6 +318,8 @@
         }
         console.warn(LOG, `track started but context reads ${currentContextUri()}, continuing`);
       }
+      // The music plays now. Filling the queue with a big mix can take Spotify a few seconds.
+      onStarted();
       await runStrategies("queue", queueStrategies, ordered.slice(1));
       reportPlaying(uris);
       return true;
@@ -354,12 +356,17 @@
   }
 
   // context: { uri, tracks: Set } of the playlist to show as playing, or null.
-  async function playTracks(uris, context) {
+  // onStarted: called once as soon as music from the mix plays. The queue may still be checked after it.
+  async function playTracks(uris, context, onStarted = () => {}) {
     if (uris.length === 0) throw new Error("No playable tracks found");
-    if (uris.length === 1) return S.Player.playUri(uris[0]);
+    if (uris.length === 1) {
+      await S.Player.playUri(uris[0]);
+      return onStarted();
+    }
     const before = currentTrackUri();
     disarmCleanup();
-    if (!(context && (await playInContext(uris, context)))) await playViaQueue(uris, context?.uri);
+    if (!(context && (await playInContext(uris, context, onStarted)))) await playViaQueue(uris, context?.uri);
+    onStarted();
     armCleanup(uris, before);
   }
 
@@ -422,6 +429,21 @@
 
   const superseded = (armed) => leftovers !== armed;
 
+  // Resolves once value() did not change for quietMs, at the latest after maxMs.
+  async function waitUntilStable(value, quietMs, maxMs) {
+    const end = Date.now() + maxMs;
+    let last = value();
+    let since = Date.now();
+    while (Date.now() < end && Date.now() - since < quietMs) {
+      await sleep(50);
+      const now = value();
+      if (now !== last) {
+        last = now;
+        since = Date.now();
+      }
+    }
+  }
+
   async function waitUntilRemoved(armed, timeoutMs = 2000) {
     if (await waitFor(() => superseded(armed) || ourQueuedEntries(armed).length === 0, timeoutMs)) return;
     const left = ourQueuedEntries(armed);
@@ -443,7 +465,13 @@
       await remove(items);
       const t1 = Date.now();
       const sent = new Set(items.map((i) => i.uid));
-      const progressed = await waitFor(() => !ourQueuedEntries(armed).some((e) => sent.has(e.uid)), 2000, 50);
+      const sentKey = items.map((i) => i.uid).join();
+      // Progress: what we sent is gone, or Spotify changed the entries (e.g. flagged more of the
+      // mix while rebuilding the queue). Either way the next round works on the current state.
+      const progressed = await waitFor(() => {
+        const now = ourQueuedEntries(armed);
+        return !now.some((e) => sent.has(e.uid)) || now.map((e) => e.uid).join() !== sentKey;
+      }, 2000, 50);
       armed.rounds = round;
       console.info(LOG, `timing: round ${round} removed ${items.length}, call ${t1 - t0} ms, applied after ${Date.now() - t1} ms more`);
       if (!progressed) break;
@@ -497,6 +525,8 @@
     try {
       // Spotify may take a moment to flag the carried-over tracks as queued.
       await waitFor(() => superseded(armed) || ourQueuedEntries(armed).length > 0, 2000);
+      // Measured: Spotify flags them in steps (3, then 80). Start once the count stopped changing.
+      await waitUntilStable(() => ourQueuedEntries(armed).length, 200, 1500);
       const ours = ourQueuedEntries(armed);
       if (ours.length && !superseded(armed)) {
         console.info(LOG, `you started something else, removing ${plural(ours.length, "leftover track")} of the mix`);
@@ -618,7 +648,7 @@
   }
 
   // loadTracks: uri -> Promise<[trackUri]>, usually the modal's prefetching loader.
-  async function shuffleAndPlay(playlistUris, dedupe, contextUri, loadTracks = getPlaylistTrackUris) {
+  async function shuffleAndPlay(playlistUris, dedupe, contextUri, loadTracks = getPlaylistTrackUris, onStarted) {
     const t0 = Date.now();
     S.showNotification(`Loading ${plural(playlistUris.length, "playlist")}…`);
     const lists = await Promise.all(playlistUris.map(loadTracks));
@@ -627,7 +657,7 @@
     const i = playlistUris.indexOf(contextUri);
     const context = i >= 0 ? { uri: contextUri, tracks: new Set(lists[i]) } : null;
     const t1 = Date.now();
-    await playTracks(fisherYates(tracks), context);
+    await playTracks(fisherYates(tracks), context, onStarted);
     console.info(LOG, `timing: tracks ready after ${t1 - t0} ms, playing after ${Date.now() - t1} ms more (${plural(tracks.length, "track")})`);
     // The playing context already has Spotify's highlight; mark the rest of the mix ourselves.
     if (tracks.length > 1) markMixed(playlistUris.filter((uri) => uri !== currentContextUri()));
@@ -803,8 +833,15 @@
         const contextUri = preselected.find((uri) => selected.has(uri)) ?? [...selected][0];
         // A prefetch that fails (now or while we wait for it) gets one fresh try.
         const loadOrRetry = (uri) => loadTracks(uri).catch(() => loadTracks(uri));
-        await shuffleAndPlay([...selected], dedupe.checked, contextUri, loadOrRetry);
-        S.PopupModal.hide();
+        // Close as soon as the music plays instead of waiting for Spotify to show the whole queue.
+        let closed = false;
+        const close = () => {
+          if (closed) return;
+          closed = true;
+          S.PopupModal.hide();
+        };
+        await shuffleAndPlay([...selected], dedupe.checked, contextUri, loadOrRetry, close);
+        close();
       } catch (e) {
         console.error(LOG, e);
         S.showNotification(`Shuffle with: ${e?.message ?? e}`, true);

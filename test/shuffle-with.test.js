@@ -67,6 +67,7 @@ function fakeStorage() {
 //   "queue-window"              nextTracks only exposes the first queued entry (long queues are paged)
 //   "setQueue-stale-once"       the first setQueue is rejected with error 3 (outdated revision)
 //   "PlaylistAPI-once"          loading each playlist fails once in every strategy (prefetch fails)
+//   "flag-in-steps"             leftovers are flagged as queued in two steps (1 entry, the rest 300 ms later)
 // opts.sidebar: playlist URIs shown in the fake sidebar (enables the marker DOM)
 async function load(opts = {}) {
   const broken = new Set(opts.break ?? []);
@@ -235,7 +236,14 @@ async function load(opts = {}) {
     context = playlistUri;
     player.data.item = { uri: firstTrack };
     if (isNewContext) {
-      upcoming = upcoming.filter((e) => e.uid === "").map((e) => ({ uri: e.uri, uid: `q-${e.uri}`, queued: "true" }));
+      const carried = upcoming.filter((e) => e.uid === "").map((e) => ({ uri: e.uri, uid: `q-${e.uri}`, queued: "true" }));
+      if (broken.has("flag-in-steps") && carried.length > 1) {
+        // Like measured: Spotify first shows a few flagged entries, the rest shortly after.
+        upcoming = carried.slice(0, 1);
+        setTimeout(() => { upcoming = [...upcoming, ...carried.slice(1)]; }, 300);
+      } else {
+        upcoming = carried;
+      }
       pendingContext = { uri: playlistUri, first: firstTrack };
       loadPendingContext();
     }
@@ -477,12 +485,13 @@ test("markers: a DOM without the sidebar API never breaks the shuffle", async ()
   assert.ok(x.calls.includes("hide"));
 });
 
-test("cleanup: a fallback only handles what the previous strategy left, and may clear then", async () => {
+test("cleanup: a removal that only partly works is continued in more rounds, not given up", async () => {
   const x = await load({ break: ["removeFromQueue-partial"] });
   await x.shuffleAll();
   await x.userStarts("spotify:playlist:other", "spotify:track:o1");
-  await new Promise((r) => setTimeout(r, 2500)); // the first strategy waits up to 2 s for the rest
-  assert.equal(x.count("clearQueue"), 1, "everything left is ours, so clearing is allowed");
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.equal(x.window.shuffleWith.strategies().cleanup, "PlayerAPI.removeFromQueue");
+  assert.equal(x.count("clearQueue"), 0, "no need for the last resort");
   assert.deepEqual(x.upcoming, ["spotify:track:o2", "spotify:track:o3"]);
 });
 
@@ -540,4 +549,23 @@ test("performance: a failed prefetch is retried on Shuffle", async () => {
   await x.shuffleAll();
   assert.equal(x.current, "spotify:track:9");
   assert.ok(x.calls.includes("hide"));
+});
+
+test("performance: the modal closes as soon as the music plays, before the queue is filled", async () => {
+  const x = await load();
+  await x.shuffleAll();
+  const hide = x.calls.indexOf("hide");
+  assert.ok(hide > x.calls.indexOf("play spotify:playlist:z at spotify:track:9"), "after the playlist started");
+  assert.ok(hide < x.calls.indexOf("setQueue"), "before the queue was filled");
+  assert.equal(x.count("hide"), 1);
+});
+
+test("cleanup: leftovers flagged in steps are removed in one round, by the first strategy", async () => {
+  const x = await load({ break: ["flag-in-steps"] });
+  await x.shuffleAll();
+  await x.userStarts("spotify:playlist:other", "spotify:track:o1");
+  await new Promise((r) => setTimeout(r, 1500));
+  assert.deepEqual(x.calls.filter((c) => c.startsWith("removeFromQueue")), ["removeFromQueue 3"]);
+  assert.equal(x.window.shuffleWith.strategies().cleanup, "PlayerAPI.removeFromQueue");
+  assert.deepEqual(x.upcoming, ["spotify:track:o2", "spotify:track:o3"]);
 });
