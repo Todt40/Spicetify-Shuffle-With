@@ -1,6 +1,6 @@
 // NAME: Shuffle With
 // AUTHOR: Todt40
-// VERSION: 2.1.0
+// VERSION: 2.2.0
 // DESCRIPTION: Right-click a playlist -> "Shuffle with…" -> pick more playlists -> one truly shuffled queue.
 
 (async function shuffleWith() {
