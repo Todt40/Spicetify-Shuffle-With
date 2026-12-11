@@ -243,6 +243,7 @@ async function load(opts = {}) {
     get userQueue() { return [...userQueue]; },
     get upcoming() { return upcoming.map((e) => e.uri); },
     queueByHand: (uri) => userQueue.push(uri),
+    dropQueue: () => { upcoming = []; userQueue = []; },
     get modal() { return modal; },
     get applied() { return [...applied].sort(); },
     get current() { return player.data.item.uri; },
@@ -495,5 +496,18 @@ test("cleanup: a paged queue is removed in rounds by the first strategy", async 
   await new Promise((r) => setTimeout(r, 1500));
   assert.equal(x.window.shuffleWith.strategies().cleanup, "PlayerAPI.removeFromQueue");
   assert.ok(x.count("removeFromQueue 1") >= 2, "one entry per round");
+  assert.deepEqual(x.upcoming, ["spotify:track:o2", "spotify:track:o3"]);
+});
+
+test("cleanup: a run still busy with the old mix never disarms a newer shuffle", async () => {
+  const x = await load({ sidebar: SIDEBAR });
+  await x.shuffleAll();
+  x.dropQueue(); // nothing left to remove: the old run waits ~2 s for flagged entries
+  await x.userStarts("spotify:playlist:other", "spotify:track:o1"); // old run starts
+  await x.shuffleAll(); // new mix while the old run is still waiting
+  await new Promise((r) => setTimeout(r, 2500)); // old run finishes
+  assert.deepEqual([...x.window.shuffleWith.marked()], ["spotify:playlist:a", "spotify:playlist:b"], "new markers kept");
+  await x.userStarts("spotify:playlist:other", "spotify:track:o1"); // leaving the NEW mix still cleans up
+  assert.ok(x.calls.some((c) => c.startsWith("removeFromQueue")), "new mix stayed armed");
   assert.deepEqual(x.upcoming, ["spotify:track:o2", "spotify:track:o3"]);
 });
