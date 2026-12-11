@@ -249,15 +249,19 @@
         // Seen after a Spotify update: error 3 right after the playlist was started, while Spotify
         // was still updating its queue, so the revision we sent was already outdated. A rejected
         // setQueue changes nothing, so retrying with the fresh revision is safe.
+        const t0 = Date.now();
         for (let attempt = 1; ; attempt++) {
           const { prevTracks, queueRevision } = q._queue; // read fresh every attempt
           const res = await q._client.setQueue({ nextTracks, prevTracks, queueRevision });
           if (!res?.error) break;
           if (attempt === 3) throw new Error(`setQueue returned error ${res.error} ${res.reasons ?? ""}`);
           console.info(LOG, `setQueue returned error ${res.error}, retrying with the current queue revision`); // normal since the 2026-12-11 update
-          await sleep(300);
+          // Retry as soon as Spotify has moved to a new revision, at the latest after 300 ms.
+          await waitFor(() => q._queue?.queueRevision !== queueRevision, 300, 25);
         }
+        const t1 = Date.now();
         await waitForQueue(uris);
+        console.info(LOG, `timing: setQueue accepted after ${t1 - t0} ms, visible after ${Date.now() - t1} ms more`);
       },
     },
     {
@@ -304,8 +308,10 @@
     try {
       const api = need(P.PlayerAPI, "PlayerAPI");
       need(api.play, "PlayerAPI.play");
+      const t0 = Date.now();
       await api.play({ uri: context.uri }, {}, { skipTo: { uri: ordered[0] } });
       const started = await waitFor(() => currentTrackUri() === ordered[0] && currentContextUri() === context.uri, 4000);
+      console.info(LOG, `timing: playlist started after ${Date.now() - t0} ms${started ? "" : " (timed out)"}`);
       if (!started) {
         if (currentTrackUri() !== ordered[0]) {
           throw new Error(`playlist did not start (playing ${currentTrackUri()}, context ${currentContextUri()})`);
