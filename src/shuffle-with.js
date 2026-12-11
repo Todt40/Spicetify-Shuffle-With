@@ -242,7 +242,7 @@
           const res = await q._client.setQueue({ nextTracks, prevTracks, queueRevision });
           if (!res?.error) break;
           if (attempt === 3) throw new Error(`setQueue returned error ${res.error} ${res.reasons ?? ""}`);
-          console.warn(LOG, `setQueue returned error ${res.error}, retrying with the current queue revision`);
+          console.info(LOG, `setQueue returned error ${res.error}, retrying with the current queue revision`); // normal since the 2026-12-11 update
           await sleep(300);
         }
         await waitForQueue(uris);
