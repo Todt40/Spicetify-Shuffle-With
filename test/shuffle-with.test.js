@@ -63,6 +63,7 @@ function fakeStorage() {
 //   "next-race"                 the first skip plays the old next track instead of ours
 //   "updateContext"             updateContext throws
 //   "updateContext-drops-queue" the first updateContext replaces the queue with context tracks
+//   "removeFromQueue-partial"   removeFromQueue only removes the first of the given entries
 // opts.sidebar: playlist URIs shown in the fake sidebar (enables the marker DOM)
 async function load(opts = {}) {
   const broken = new Set(opts.break ?? []);
@@ -135,7 +136,7 @@ async function load(opts = {}) {
         },
         removeFromQueue: async (items) => {
           if (broken.has("removeFromQueue")) throw new Error("removeFromQueue is not a function");
-          const drop = new Set(items.map((t) => `${t.uri}|${t.uid}`));
+          const drop = new Set((broken.has("removeFromQueue-partial") ? items.slice(0, 1) : items).map((t) => `${t.uri}|${t.uid}`));
           userQueue = userQueue.filter((u) => !drop.has(`${u}|q-${u}`));
           upcoming = upcoming.filter((e) => !(e.queued === "true" && drop.has(`${e.uri}|${e.uid}`)));
           loadPendingContext();
@@ -416,4 +417,13 @@ test("markers: a DOM without the sidebar API never breaks the shuffle", async ()
   await x.shuffleAll();
   assert.equal(x.current, "spotify:track:9");
   assert.ok(x.calls.includes("hide"));
+});
+
+test("cleanup: a fallback only handles what the previous strategy left, and may clear then", async () => {
+  const x = await load({ break: ["removeFromQueue-partial"] });
+  await x.shuffleAll();
+  await x.userStarts("spotify:playlist:other", "spotify:track:o1");
+  await new Promise((r) => setTimeout(r, 2500)); // the first strategy waits up to 2 s for the rest
+  assert.equal(x.count("clearQueue"), 1, "everything left is ours, so clearing is allowed");
+  assert.deepEqual(x.upcoming, ["spotify:track:o2", "spotify:track:o3"]);
 });

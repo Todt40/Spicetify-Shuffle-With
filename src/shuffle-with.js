@@ -382,24 +382,44 @@
     clearMarks();
   }
 
+  // Compact view of the raw upcoming entries, for logs and shuffleWith.queue() (no BigInts, no huge objects).
+  const describeEntry = (t) => ({
+    uri: t?.contextTrack?.uri ?? t?.uri,
+    uid: t?.contextTrack?.uid ?? t?.uid,
+    queued: t?.contextTrack?.metadata?.is_queued,
+    provider: t?.provider,
+    removed: t?.removed,
+    ours: !!leftovers?.uris.has(t?.contextTrack?.uri ?? t?.uri),
+  });
+
   async function waitUntilRemoved() {
-    if (!(await waitFor(() => ourQueuedEntries().length === 0, 2000))) throw new Error("tracks are still queued");
+    if (await waitFor(() => ourQueuedEntries().length === 0, 2000)) return;
+    const left = ourQueuedEntries();
+    const raw = rawNext() ?? [];
+    const details = raw.filter((t) => left.some((l) => l.uid === t?.contextTrack?.uid)).slice(0, 3).map(describeEntry);
+    throw new Error(`${plural(left.length, "track")} still queued, e.g. ${JSON.stringify(details)}`);
   }
+
 
   const removalStrategies = [
     {
       name: "PlayerAPI.removeFromQueue",
-      async run(items) {
+      async run() {
         const api = need(P.PlayerAPI, "PlayerAPI");
         need(api.removeFromQueue, "PlayerAPI.removeFromQueue");
+        // A previous strategy may have removed some already: always work on what is left NOW.
+        const items = ourQueuedEntries();
+        if (!items.length) return;
         await api.removeFromQueue(items);
         await waitUntilRemoved();
       },
     },
     {
       name: "Spicetify.removeFromQueue",
-      async run(items) {
+      async run() {
         need(S.removeFromQueue, "Spicetify.removeFromQueue");
+        const items = ourQueuedEntries();
+        if (!items.length) return;
         await S.removeFromQueue(items);
         await waitUntilRemoved();
       },
@@ -407,8 +427,11 @@
     {
       // Last resort, only when everything queued is ours: never wipe tracks the user queued.
       name: "clearQueue",
-      async run(items) {
-        if (items.length !== allQueuedCount()) throw new Error("the user queued own tracks, not clearing");
+      async run() {
+        const ours = ourQueuedEntries().length;
+        if (!ours) return;
+        const all = allQueuedCount();
+        if (ours !== all) throw new Error(`${all - ours} queued tracks are not ours, not clearing`);
         need(P.PlayerAPI?.clearQueue, "PlayerAPI.clearQueue");
         await P.PlayerAPI.clearQueue();
         await waitUntilRemoved();
@@ -433,7 +456,7 @@
       const ours = ourQueuedEntries();
       if (ours.length) {
         console.info(LOG, `you started something else, removing ${plural(ours.length, "leftover track")} of the mix`);
-        await runStrategies("cleanup", removalStrategies, ours);
+        await runStrategies("cleanup", removalStrategies);
       }
       disarmCleanup(); // nothing (left) to clean: the mix played out or was removed
     } catch (e) {
@@ -700,6 +723,8 @@
   window.shuffleWith = {
     strategies: () => ({ ...lastUsed }),
     marked: () => [...markedUris],
+    // The next 20 raw queue entries as Spotify holds them (queued flag, uid, ours or not).
+    queue: () => (rawNext() ?? []).slice(0, 20).map(describeEntry),
   };
 
   // Versions before 2.0.0 stored the strategy permanently, which could stick to a fallback. Clean up.
