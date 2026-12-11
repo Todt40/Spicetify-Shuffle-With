@@ -426,15 +426,17 @@
 
   // Measured: Spotify only exposes part of a long queue. Removing 80 entries made the next 20 of
   // ours slide into view with new uids. So remove in rounds, re-reading the queue each time, as long
-  // as every round makes progress.
+  // as every round makes progress. A big mix needs many rounds; every round removes at least one
+  // track, so the mix size bounds the loop even if Spotify kept producing new entries.
   async function removeInRounds(armed, remove) {
-    for (let round = 0; round < 20; round++) {
+    for (let round = 1; round <= armed.uris.size + 1; round++) {
       if (superseded(armed)) return; // a new shuffle started: its queue is not ours to touch
       const items = ourQueuedEntries(armed); // always what is left NOW (an earlier strategy may have done some)
       if (!items.length) return;
       await remove(items);
       const sent = new Set(items.map((i) => i.uid));
-      const progressed = await waitFor(() => !ourQueuedEntries(armed).some((e) => sent.has(e.uid)), 2000);
+      const progressed = await waitFor(() => !ourQueuedEntries(armed).some((e) => sent.has(e.uid)), 2000, 50);
+      armed.rounds = round;
       if (!progressed) break;
     }
     await waitUntilRemoved(armed, 0);
@@ -489,7 +491,9 @@
       const ours = ourQueuedEntries(armed);
       if (ours.length && !superseded(armed)) {
         console.info(LOG, `you started something else, removing ${plural(ours.length, "leftover track")} of the mix`);
+        const t0 = Date.now();
         await runStrategies("cleanup", removalStrategies, armed);
+        console.info(LOG, `timing: leftovers removed in ${Date.now() - t0} ms (${plural(armed.rounds ?? 1, "round")})`);
       }
       // Nothing (left) to clean: the mix played out or was removed. Never disarm a newer mix.
       if (!superseded(armed)) disarmCleanup();
@@ -604,14 +608,18 @@
     return a;
   }
 
-  async function shuffleAndPlay(playlistUris, dedupe, contextUri) {
+  // loadTracks: uri -> Promise<[trackUri]>, usually the modal's prefetching loader.
+  async function shuffleAndPlay(playlistUris, dedupe, contextUri, loadTracks = getPlaylistTrackUris) {
+    const t0 = Date.now();
     S.showNotification(`Loading ${plural(playlistUris.length, "playlist")}…`);
-    const lists = await Promise.all(playlistUris.map(getPlaylistTrackUris));
+    const lists = await Promise.all(playlistUris.map(loadTracks));
     let tracks = lists.flat();
     if (dedupe) tracks = [...new Set(tracks)];
     const i = playlistUris.indexOf(contextUri);
     const context = i >= 0 ? { uri: contextUri, tracks: new Set(lists[i]) } : null;
+    const t1 = Date.now();
     await playTracks(fisherYates(tracks), context);
+    console.info(LOG, `timing: tracks ready after ${t1 - t0} ms, playing after ${Date.now() - t1} ms more (${plural(tracks.length, "track")})`);
     // The playing context already has Spotify's highlight; mark the rest of the mix ourselves.
     if (tracks.length > 1) markMixed(playlistUris.filter((uri) => uri !== currentContextUri()));
     S.showNotification(
@@ -717,6 +725,19 @@
     ];
     const selected = new Set(preselected);
 
+    // Load tracks as soon as a playlist is selected, so "Shuffle" mostly finds them ready.
+    // A failed load is forgotten and simply tried again on "Shuffle".
+    const trackCache = new Map();
+    const loadTracks = (uri) => {
+      if (!trackCache.has(uri)) {
+        const loading = getPlaylistTrackUris(uri);
+        loading.catch(() => trackCache.delete(uri));
+        trackCache.set(uri, loading);
+      }
+      return trackCache.get(uri);
+    };
+    preselected.forEach(loadTracks);
+
     const search = el("input", { className: "sw-search", placeholder: "Find a playlist" });
     const searchBox = el("label", { className: "sw-searchbox", innerHTML: svg(ICON.search) }, search);
     const list = el("div", { className: "sw-list" });
@@ -737,7 +758,12 @@
           // The real checkbox stays (keyboard, screen readers), the round check is drawn next to it.
           const cb = el("input", { type: "checkbox", className: "sw-hidden", checked: selected.has(p.uri) });
           cb.addEventListener("change", () => {
-            cb.checked ? selected.add(p.uri) : selected.delete(p.uri);
+            if (cb.checked) {
+              selected.add(p.uri);
+              loadTracks(p.uri);
+            } else {
+              selected.delete(p.uri);
+            }
             updateButton();
           });
           return el(
@@ -766,7 +792,9 @@
       try {
         // Shown as "playing": the right-clicked playlist, or the first ticked one if it was unticked.
         const contextUri = preselected.find((uri) => selected.has(uri)) ?? [...selected][0];
-        await shuffleAndPlay([...selected], dedupe.checked, contextUri);
+        // A prefetch that fails (now or while we wait for it) gets one fresh try.
+        const loadOrRetry = (uri) => loadTracks(uri).catch(() => loadTracks(uri));
+        await shuffleAndPlay([...selected], dedupe.checked, contextUri, loadOrRetry);
         S.PopupModal.hide();
       } catch (e) {
         console.error(LOG, e);

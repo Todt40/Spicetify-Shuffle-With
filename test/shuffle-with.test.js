@@ -66,6 +66,7 @@ function fakeStorage() {
 //   "removeFromQueue-partial"   removeFromQueue only removes the first of the given entries
 //   "queue-window"              nextTracks only exposes the first queued entry (long queues are paged)
 //   "setQueue-stale-once"       the first setQueue is rejected with error 3 (outdated revision)
+//   "PlaylistAPI-once"          loading each playlist fails once in every strategy (prefetch fails)
 // opts.sidebar: playlist URIs shown in the fake sidebar (enables the marker DOM)
 async function load(opts = {}) {
   const broken = new Set(opts.break ?? []);
@@ -83,6 +84,7 @@ async function load(opts = {}) {
   let applied = []; // the last list we put into the queue
   let context = "spotify:playlist:previous";
   let raced = false, contextDropped = false, staleDone = false;
+  const failedOnce = new Set(), failedCosmos = new Set();
   const player = { data: { item: { uri: "spotify:track:old" } } };
 
   const fill = (uris, source) => { applied = uris; userQueue = [...uris]; calls.push(source); };
@@ -110,6 +112,7 @@ async function load(opts = {}) {
       async get(url) {
         calls.push(`cosmos ${url.split("?")[0]}`);
         const m = url.match(/^sp:\/\/core-playlist\/v1\/playlist\/(.+)\/rows$/);
+        if (m && broken.has("PlaylistAPI-once") && !failedCosmos.has(m[1])) { failedCosmos.add(m[1]); throw new Error("hiccup"); }
         if (m) return { rows: TRACKS[m[1]].map((t) => ({ link: t.uri, playable: t.isPlayable })) };
         throw new Error("unknown cosmos url");
       },
@@ -125,6 +128,8 @@ async function load(opts = {}) {
       PlaylistAPI: {
         async getContents(uri, o) {
           if (broken.has("PlaylistAPI")) throw new Error("PlaylistAPI.getContents is not a function");
+          // "PlaylistAPI-once": every strategy fails on the first load of each playlist (Spotify hiccup).
+          if (broken.has("PlaylistAPI-once") && !failedOnce.has(uri)) { failedOnce.add(uri); throw new Error("hiccup"); }
           calls.push(`PlaylistAPI ${uri} limit=${o?.limit}`);
           return { items: TRACKS[uri] };
         },
@@ -510,4 +515,29 @@ test("cleanup: a run still busy with the old mix never disarms a newer shuffle",
   await x.userStarts("spotify:playlist:other", "spotify:track:o1"); // leaving the NEW mix still cleans up
   assert.ok(x.calls.some((c) => c.startsWith("removeFromQueue")), "new mix stayed armed");
   assert.deepEqual(x.upcoming, ["spotify:track:o2", "spotify:track:o3"]);
+});
+
+test("performance: tracks load while picking, Shuffle does not load them again", async () => {
+  const x = await load();
+  await x.item.onClick(["spotify:playlist:z"]);
+  const loads = (uri) => x.calls.filter((c) => c === `PlaylistAPI ${uri} limit=9999999`).length;
+  assert.equal(loads("spotify:playlist:z"), 1, "the right-clicked playlist loads when the modal opens");
+  const rows = x.modal.content.children[2].children;
+  const cbA = rows[1].children[0];
+  cbA.checked = true;
+  cbA.listeners.change();
+  assert.equal(loads("spotify:playlist:a"), 1, "a ticked playlist starts loading right away");
+  cbA.checked = false; cbA.listeners.change();
+  cbA.checked = true; cbA.listeners.change();
+  await x.footerButtons().shuffle.listeners.click();
+  assert.equal(loads("spotify:playlist:a"), 1, "loaded once, reused by Shuffle");
+  assert.equal(loads("spotify:playlist:z"), 1);
+  assert.equal(x.current, "spotify:track:9");
+});
+
+test("performance: a failed prefetch is retried on Shuffle", async () => {
+  const x = await load({ break: ["PlaylistAPI-once"] });
+  await x.shuffleAll();
+  assert.equal(x.current, "spotify:track:9");
+  assert.ok(x.calls.includes("hide"));
 });
