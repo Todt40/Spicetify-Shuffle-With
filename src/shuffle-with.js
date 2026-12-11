@@ -379,6 +379,7 @@
   }
   function disarmCleanup() {
     leftovers = null;
+    clearMarks();
   }
 
   async function waitUntilRemoved() {
@@ -424,6 +425,7 @@
     const leftTheMix = !leftovers.uris.has(current) && current !== leftovers.before; // "before": the previous button
     if (!contextChanged && !leftTheMix) return; // still listening to the mix
 
+    clearMarks(); // the mix is over, even if removing its leftovers fails below
     cleaning = true;
     try {
       // Spotify may take a moment to flag the carried-over tracks as queued.
@@ -442,6 +444,97 @@
   }
 
   S.Player?.addEventListener?.("songchange", () => onSongChange().catch((e) => console.warn(LOG, e)));
+
+  // ---------- Markers on the other mixed playlists ----------
+  // Spotify has only ONE playing context, so only one playlist of the mix gets Spotify's own
+  // "playing" highlight. The others get a small shuffle icon next to their name in the sidebar
+  // while the mix plays. This touches Spotify's DOM, which changes with updates, so every step is
+  // optional and fails silently: no marker is fine, a broken shuffle is not.
+
+  const MARK = "sw-mixed-mark";
+  const MARK_STYLE = `
+    .${MARK} { display:inline-flex; align-items:center; vertical-align:middle; margin-left:6px;
+      color:var(--spice-button, #1db954); }
+    .${MARK} svg { width:12px; height:12px; fill:currentColor; }
+  `;
+  let markedUris = [];
+  let markObserver = null;
+  let markTimer = null;
+  let markWarned = false;
+
+  function quietly(what, fn) {
+    try {
+      return fn();
+    } catch (e) {
+      if (!markWarned) console.warn(LOG, `sidebar markers disabled (${what})`, e);
+      markWarned = true;
+    }
+  }
+
+  // Ordered like the strategies: newest sidebar layout first. The URI only contains [A-Za-z0-9:].
+  const sidebarTitleSelectors = (uri) => {
+    const id = base62(uri);
+    return [
+      `[id="listrow-title-${uri}"]`, // Your Library (1.2+)
+      `.main-rootlist-rootlistItem a[href="/playlist/${id}"]`, // old rootlist sidebar
+      `nav a[href="/playlist/${id}"]`, // anything link-like in the sidebar
+    ];
+  };
+
+  function sidebarTitles(uri) {
+    for (const selector of sidebarTitleSelectors(uri)) {
+      const found = [...document.querySelectorAll(selector)];
+      if (found.length) return found;
+    }
+    return [];
+  }
+
+  function makeMark() {
+    const mark = el("span", { className: MARK, title: "Part of your Shuffle with mix" });
+    const icon = S.SVGIcons?.shuffle;
+    if (icon) mark.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true">${icon}</svg>`;
+    else mark.textContent = "⤮";
+    return mark;
+  }
+
+  // Idempotent: only adds missing markers, so it can run after every sidebar re-render.
+  function applyMarks() {
+    quietly("apply", () => {
+      for (const uri of markedUris) {
+        for (const title of sidebarTitles(uri)) {
+          if (!title.querySelector(`.${MARK}`)) title.append(makeMark());
+        }
+      }
+    });
+  }
+
+  function clearMarks() {
+    markedUris = [];
+    quietly("clear", () => {
+      markObserver?.disconnect();
+      markObserver = null;
+      clearTimeout(markTimer);
+      document.querySelectorAll(`.${MARK}`).forEach((m) => m.remove());
+    });
+  }
+
+  function markMixed(uris) {
+    clearMarks();
+    if (!uris.length) return;
+    markedUris = uris;
+    quietly("setup", () => {
+      if (!document.getElementById("sw-mark-style")) {
+        document.head.append(el("style", { id: "sw-mark-style", textContent: MARK_STYLE }));
+      }
+      applyMarks();
+      // The sidebar is a virtualized React list: rows are re-created on scroll and on updates.
+      markObserver = new MutationObserver(() => {
+        clearTimeout(markTimer);
+        markTimer = setTimeout(applyMarks, 150);
+      });
+      markObserver.observe(document.body, { childList: true, subtree: true });
+    });
+  }
 
   // ---------- Shuffle ----------
 
@@ -462,6 +555,8 @@
     const i = playlistUris.indexOf(contextUri);
     const context = i >= 0 ? { uri: contextUri, tracks: new Set(lists[i]) } : null;
     await playTracks(fisherYates(tracks), context);
+    // The playing context already has Spotify's highlight; mark the rest of the mix ourselves.
+    if (tracks.length > 1) markMixed(playlistUris.filter((uri) => uri !== currentContextUri()));
     S.showNotification(
       `Shuffled ${plural(tracks.length, "track")} from ${plural(playlistUris.length, "playlist")}`
     );
@@ -604,6 +699,7 @@
   // Debug helper for the DevTools console: which strategy each step used last.
   window.shuffleWith = {
     strategies: () => ({ ...lastUsed }),
+    marked: () => [...markedUris],
   };
 
   // Versions before 2.0.0 stored the strategy permanently, which could stick to a fallback. Clean up.

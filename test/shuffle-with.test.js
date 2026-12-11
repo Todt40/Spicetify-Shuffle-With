@@ -18,15 +18,36 @@ const TRACKS = {
 const ALL_OURS = ["spotify:track:1", "spotify:track:2", "spotify:track:4", "spotify:track:9"];
 const MODAL_ORDER = ["spotify:playlist:z", "spotify:playlist:a", "spotify:playlist:b"];
 
-// Minimal DOM: just enough for the modal.
+// Minimal DOM: just enough for the modal and the sidebar markers.
 function fakeElement(tag) {
   return {
-    tag, value: "", children: [], listeners: {},
-    append(c) { this.children.push(c); },
+    tag, value: "", children: [], listeners: {}, parent: null,
+    append(c) { c.parent = this; this.children.push(c); },
     replaceChildren(...c) { this.children = c; },
     addEventListener(e, f) { this.listeners[e] = f; },
+    querySelector(sel) { return this.children.find((c) => sel === `.${c.className}`) ?? null; },
+    remove() { if (this.parent) this.parent.children = this.parent.children.filter((c) => c !== this); },
     focus() {},
   };
+}
+
+// Sidebar of Your Library (1.2+): one title element per playlist, id "listrow-title-<uri>".
+// Without opts.sidebar the document only has createElement, like a DOM the markers don't understand.
+function fakeDocument(sidebar) {
+  const doc = { createElement: fakeElement };
+  if (!sidebar) return doc;
+  const titles = Object.fromEntries(sidebar.map((uri) => [uri, fakeElement("p")]));
+  const marks = () => Object.values(titles).flatMap((t) => t.children.filter((c) => c.className === "sw-mixed-mark"));
+  const head = fakeElement("head");
+  return Object.assign(doc, {
+    titles, marks, head, body: fakeElement("body"),
+    getElementById: (id) => head.children.find((c) => c.id === id) ?? null,
+    querySelectorAll(sel) {
+      if (sel === ".sw-mixed-mark") return marks();
+      const m = sel.match(/^\[id="listrow-title-(.+)"\]$/);
+      return m && titles[m[1]] ? [titles[m[1]]] : [];
+    },
+  });
 }
 
 function fakeStorage() {
@@ -42,6 +63,7 @@ function fakeStorage() {
 //   "next-race"                 the first skip plays the old next track instead of ours
 //   "updateContext"             updateContext throws
 //   "updateContext-drops-queue" the first updateContext replaces the queue with context tracks
+// opts.sidebar: playlist URIs shown in the fake sidebar (enables the marker DOM)
 async function load(opts = {}) {
   const broken = new Set(opts.break ?? []);
   const calls = [];
@@ -164,9 +186,10 @@ async function load(opts = {}) {
   };
 
   const sandbox = {
-    window: { Spicetify }, document: { createElement: fakeElement }, localStorage: storage,
-    console: { log() {}, info() {}, warn() {}, error() {} }, setTimeout,
+    window: { Spicetify }, document: fakeDocument(opts.sidebar), localStorage: storage,
+    console: { log() {}, info() {}, warn() {}, error() {} }, setTimeout, clearTimeout,
   };
+  if (opts.sidebar) sandbox.MutationObserver = class { observe() {} disconnect() {} };
   vm.runInNewContext(CODE, sandbox);
   await new Promise((r) => setTimeout(r, 10));
 
@@ -204,7 +227,7 @@ async function load(opts = {}) {
   }
 
   return {
-    item, calls, storage, shuffleAll, userStarts, window: sandbox.window,
+    item, calls, storage, shuffleAll, userStarts, window: sandbox.window, document: sandbox.document,
     get userQueue() { return [...userQueue]; },
     get upcoming() { return upcoming.map((e) => e.uri); },
     queueByHand: (uri) => userQueue.push(uri),
@@ -352,4 +375,45 @@ test("no cleanup while the mix is still playing", async () => {
   await x.userStarts(x.context, x.current); // just a songchange inside the mix
   assert.ok(!x.calls.some((c) => c.startsWith("removeFromQueue")));
   assert.equal(x.upcoming.length, upcomingBefore - 1, "the rest of the mix must stay");
+});
+
+const SIDEBAR = ["spotify:playlist:a", "spotify:playlist:b", "spotify:playlist:z", "spotify:playlist:other"];
+const markedTitles = (doc) => Object.keys(doc.titles).filter((uri) => doc.titles[uri].children.length > 0);
+
+test("markers: the other mixed playlists get a sidebar marker, the playing one does not", async () => {
+  const x = await load({ sidebar: SIDEBAR });
+  await x.shuffleAll();
+  assert.deepEqual(markedTitles(x.document), ["spotify:playlist:a", "spotify:playlist:b"]);
+  assert.deepEqual([...x.window.shuffleWith.marked()], ["spotify:playlist:a", "spotify:playlist:b"]);
+  assert.equal(x.document.marks().length, 2, "one marker per playlist, never duplicated");
+});
+
+test("markers: removed when another playlist is started", async () => {
+  const x = await load({ sidebar: SIDEBAR });
+  await x.shuffleAll();
+  await x.userStarts("spotify:playlist:other", "spotify:track:o1");
+  assert.deepEqual(markedTitles(x.document), []);
+  assert.deepEqual([...x.window.shuffleWith.marked()], []);
+});
+
+test("markers: stay while the mix is still playing", async () => {
+  const x = await load({ sidebar: SIDEBAR });
+  await x.shuffleAll();
+  x.window.Spicetify.Player.next();
+  await x.userStarts(x.context, x.current);
+  assert.deepEqual(markedTitles(x.document), ["spotify:playlist:a", "spotify:playlist:b"]);
+});
+
+test("markers: a new shuffle replaces the old markers", async () => {
+  const x = await load({ sidebar: SIDEBAR });
+  await x.shuffleAll();
+  await x.shuffleAll({ untick: ["spotify:playlist:b"] });
+  assert.deepEqual(markedTitles(x.document), ["spotify:playlist:a"]);
+});
+
+test("markers: a DOM without the sidebar API never breaks the shuffle", async () => {
+  const x = await load(); // document only has createElement
+  await x.shuffleAll();
+  assert.equal(x.current, "spotify:track:9");
+  assert.ok(x.calls.includes("hide"));
 });

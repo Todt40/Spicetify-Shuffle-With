@@ -42,6 +42,9 @@ Measured on 1.3.12, also affects Shuffle+: after a shuffle, starting another pla
 - `armCleanup(uris, before)` after every shuffle; a `songchange` listener waits 600 ms, and if the context changed or a non-mix track plays (that isn't `before`, i.e. the previous button) it removes entries from `_queue._queue.nextTracks` that are **ours AND flagged queued**. Strategies: `PlayerAPI.removeFromQueue` -> `Spicetify.removeFromQueue` -> `clearQueue` (only if everything queued is ours).
 - Never touch unflagged entries (real tracks of the new playlist, even if they were in the mix) or the user's own queued tracks.
 
+## Sidebar markers
+Only one playlist can be Spotify's playing context. After a shuffle, `markMixed(uris)` adds a `.sw-mixed-mark` shuffle icon to the sidebar title of every other mixed playlist. Title lookup is an ordered selector list (`[id="listrow-title-<uri>"]` for Your Library 1.2+, then older/generic `a[href="/playlist/<id>"]`), re-applied by a debounced `MutationObserver` because the sidebar is a virtualized React list. `clearMarks()` runs when the cleanup detects the user left the mix, in `disarmCleanup()`, and before a new shuffle. Every DOM step goes through `quietly()`: it must never throw into the shuffle. Not yet verified in the real client; `shuffleWith.marked()` shows the marked URIs.
+
 ## APIs used
 - `Spicetify.ContextMenu.Item(name, onClick, shouldAdd, icon).register()`: only when all selected URIs are playlists (`URI.Type.PLAYLIST` / `PLAYLIST_V2`).
 - `Platform.RootlistAPI.getContents()`: library; folders (`type: "folder"`, `items`) resolved recursively.
@@ -58,4 +61,4 @@ Measured on 1.3.12, also affects Shuffle+: after a shuffle, starting another pla
 - UI strings are English; the menu entry is "Shuffle with…".
 
 ## TODO / ideas
-See "TODO & ideas" in README.md (mark all mixed playlists as playing, contribute the leftover fix to Shuffle+, weighting, more sources). An upstream PR to spicetify/cli is opened by the user by hand, never automatically.
+See "TODO & ideas" in README.md (contribute the leftover fix to Shuffle+, weighting, more sources). An upstream PR to spicetify/cli is opened by the user by hand, never automatically.
