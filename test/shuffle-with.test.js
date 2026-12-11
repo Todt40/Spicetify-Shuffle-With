@@ -117,7 +117,8 @@ async function load(opts = {}) {
     Platform: {
       RootlistAPI: {
         getContents: async () => ({ items: [
-          { type: "playlist", uri: "spotify:playlist:a", name: "A" },
+          { type: "playlist", uri: "spotify:playlist:a", name: "A", owner: { displayName: "Me" },
+            images: [{ url: "spotify:image:big", width: 640 }, { url: "spotify:image:small", width: 60 }, { url: "spotify:image:mid", width: 300 }] },
           { type: "folder", name: "F", items: [{ type: "playlist", uri: "spotify:playlist:b", name: "B" }] },
         ] }),
       },
@@ -199,6 +200,11 @@ async function load(opts = {}) {
   vm.runInNewContext(CODE, sandbox);
   await new Promise((r) => setTimeout(r, 10));
 
+  const footerButtons = () => {
+    const [cancel, shuffle] = modal.content.children[3].children[1].children;
+    return { cancel, shuffle };
+  };
+
   // Right-click playlist z, tick everything in the modal (except `untick`) and hit "Shuffle".
   async function shuffleAll({ untick = [] } = {}) {
     await item.onClick(["spotify:playlist:z"]);
@@ -207,7 +213,7 @@ async function load(opts = {}) {
       const want = !untick.includes(MODAL_ORDER[i]);
       if (cb.checked !== want) { cb.checked = want; cb.listeners.change(); }
     });
-    await modal.content.children[3].children[1].listeners.click();
+    await footerButtons().shuffle.listeners.click();
   }
 
   // The user starts another playlist by hand: new context, but "Next in queue" survives.
@@ -233,7 +239,7 @@ async function load(opts = {}) {
   }
 
   return {
-    item, calls, storage, shuffleAll, userStarts, window: sandbox.window, document: sandbox.document,
+    item, calls, storage, shuffleAll, footerButtons, userStarts, window: sandbox.window, document: sandbox.document,
     get userQueue() { return [...userQueue]; },
     get upcoming() { return upcoming.map((e) => e.uri); },
     queueByHand: (uri) => userQueue.push(uri),
@@ -254,11 +260,52 @@ test("registers the menu item only for playlists", async () => {
   assert.equal(item.shouldAdd([]), false);
 });
 
+// A modal row: [checkbox, cover, text(name, subtitle), round check]
+const rowInfo = (r) => ({
+  name: r.children[2].children[0].textContent,
+  sub: r.children[2].children[1].textContent,
+  checked: r.children[0].checked,
+  cover: r.children[1].src ?? null,
+});
+
 test("modal lists library and foreign playlists, preselected first", async () => {
   const x = await load();
   await x.item.onClick(["spotify:playlist:z"]);
-  const rows = x.modal.content.children[2].children.map((r) => [r.children[1].textContent, r.children[2].textContent, r.children[0].checked]);
-  assert.deepEqual(rows, [["Foreign", "not in library", true], ["A", "", false], ["B", "F", false]]);
+  const rows = x.modal.content.children[2].children.map(rowInfo);
+  assert.deepEqual(rows.map((r) => [r.name, r.sub, r.checked]), [
+    ["Foreign", "Not in your library", true],
+    ["A", "Playlist • Me", false],
+    ["B", "F", false],
+  ]);
+});
+
+test("modal shows covers like Spotify: smallest image of at least 64 px, placeholder without one", async () => {
+  const x = await load();
+  await x.item.onClick(["spotify:playlist:z"]);
+  const rows = x.modal.content.children[2].children.map(rowInfo);
+  assert.equal(rows[1].cover, "https://i.scdn.co/image/mid");
+  assert.equal(rows[2].cover, null, "B has no image: placeholder");
+});
+
+test("modal search also matches the subtitle (folder, owner)", async () => {
+  const x = await load();
+  await x.item.onClick(["spotify:playlist:z"]);
+  const [, searchBox, list] = x.modal.content.children;
+  const input = searchBox.children[0];
+  input.value = "me";
+  input.listeners.input();
+  assert.deepEqual(list.children.map((r) => rowInfo(r).name), ["A"]);
+  input.value = "nothing like this";
+  input.listeners.input();
+  assert.equal(list.children[0].textContent, "No playlists found");
+});
+
+test("modal cancel closes without playing", async () => {
+  const x = await load();
+  await x.item.onClick(["spotify:playlist:z"]);
+  x.footerButtons().cancel.listeners.click();
+  assert.ok(x.calls.includes("hide"));
+  assert.ok(!x.calls.some((c) => c.startsWith("play ") || c === "setQueue"));
 });
 
 test("happy path: starts the clicked playlist as real context, queue holds the rest, no skip", async () => {

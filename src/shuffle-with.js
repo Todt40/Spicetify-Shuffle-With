@@ -79,6 +79,16 @@
 
   // --- Library: [{ uri, name, folder }] ---
 
+  // Cover URL from Spotify's image list. Platform APIs give "spotify:image:<id>", the Web API https URLs.
+  function coverUrl(images) {
+    const list = (Array.isArray(images) ? images : []).filter((i) => i?.url);
+    if (!list.length) return "";
+    list.sort((a, b) => (a.width ?? 0) - (b.width ?? 0));
+    const url = (list.find((i) => (i.width ?? 0) >= 64) ?? list[list.length - 1]).url;
+    return url.startsWith("spotify:image:") ? `https://i.scdn.co/image/${url.slice("spotify:image:".length)}` : url;
+  }
+  const ownerName = (p) => p?.owner?.displayName ?? p?.owner?.display_name ?? p?.owner?.name ?? "";
+
   // Shared walker for tree-shaped rootlists (new and old format have different field names).
   function walkRootlist(items) {
     const result = [];
@@ -86,7 +96,7 @@
       for (const row of rows ?? []) {
         const uri = row.uri ?? row.link;
         if (row.type === "playlist" && uri) {
-          result.push({ uri, name: row.name ?? uri, folder: folderPath });
+          result.push({ uri, name: row.name ?? uri, folder: folderPath, image: coverUrl(row.images), owner: ownerName(row) });
         } else if (row.type === "folder") {
           walk(row.items ?? row.rows, folderPath ? `${folderPath} / ${row.name}` : row.name);
         }
@@ -120,7 +130,9 @@
       async run() {
         // No folders here, but it is a stable public API.
         const items = await webApiPages("https://api.spotify.com/v1/me/playlists?limit=50");
-        return items.filter(Boolean).map((p) => ({ uri: p.uri, name: p.name ?? p.uri, folder: "" }));
+        return items
+          .filter(Boolean)
+          .map((p) => ({ uri: p.uri, name: p.name ?? p.uri, folder: "", image: coverUrl(p.images), owner: ownerName(p) }));
       },
     },
   ];
@@ -608,33 +620,75 @@
     return node;
   }
 
+  // Looks like Spotify's own "Add to playlist" dialog: search, rows with cover, name, subtitle and
+  // a round check. Only Spotify CSS variables, so themes apply.
   const STYLE = `
     .sw-wrap { display:flex; flex-direction:column; gap:12px; }
-    .sw-search { width:100%; padding:8px 12px; border-radius:4px; border:none;
-      background:var(--spice-main-elevated, #2a2a2a); color:var(--spice-text, #fff); }
-    .sw-list { max-height:50vh; overflow-y:auto; display:flex; flex-direction:column; gap:2px; }
-    .sw-row { display:flex; align-items:center; gap:10px; padding:6px 8px; border-radius:4px; cursor:pointer; }
+    .sw-searchbox { display:flex; align-items:center; gap:8px; height:40px; padding:0 12px; border-radius:4px;
+      background:var(--spice-main-elevated, #2a2a2a); color:var(--spice-subtext, #b3b3b3); }
+    .sw-searchbox:focus-within { box-shadow:inset 0 0 0 2px var(--spice-text, #fff); }
+    .sw-searchbox svg { width:16px; height:16px; fill:currentColor; flex:none; }
+    .sw-search { flex:1; min-width:0; height:100%; border:none; outline:none; background:transparent;
+      color:var(--spice-text, #fff); font-size:14px; }
+    .sw-list { max-height:55vh; overflow-y:auto; display:flex; flex-direction:column; margin:0 -8px; }
+    .sw-row { position:relative; display:flex; align-items:center; gap:12px; padding:8px; border-radius:6px; cursor:pointer; }
     .sw-row:hover { background:var(--spice-highlight, rgba(255,255,255,.1)); }
-    .sw-folder { opacity:.6; font-size:12px; margin-left:auto; }
-    .sw-empty { opacity:.6; padding:6px 8px; }
-    .sw-footer { display:flex; align-items:center; gap:12px; justify-content:space-between; }
-    .sw-btn { padding:8px 24px; border-radius:500px; border:none; font-weight:700; cursor:pointer;
-      background:var(--spice-button, #1db954); color:var(--spice-main, #000); }
+    .sw-hidden { position:absolute; width:1px; height:1px; opacity:0; pointer-events:none; }
+    .sw-cover { width:40px; height:40px; flex:none; border-radius:4px; object-fit:cover; display:flex;
+      align-items:center; justify-content:center; background:var(--spice-main-elevated, #282828);
+      color:var(--spice-subtext, #b3b3b3); }
+    .sw-cover svg { width:16px; height:16px; fill:currentColor; }
+    .sw-text { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
+    .sw-name, .sw-sub { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .sw-name { color:var(--spice-text, #fff); font-size:16px; }
+    .sw-sub { color:var(--spice-subtext, #b3b3b3); font-size:14px; }
+    .sw-check { width:20px; height:20px; flex:none; box-sizing:border-box; border-radius:50%; display:flex;
+      align-items:center; justify-content:center; border:1px solid var(--spice-subtext, #b3b3b3); }
+    .sw-check svg { width:12px; height:12px; fill:var(--spice-main, #000); visibility:hidden; }
+    .sw-row:hover .sw-check { border-color:var(--spice-text, #fff); }
+    .sw-row input:checked ~ .sw-check { background:var(--spice-button, #1db954); border-color:var(--spice-button, #1db954); }
+    .sw-row input:checked ~ .sw-check svg { visibility:visible; }
+    .sw-row input:focus-visible ~ .sw-check { outline:2px solid var(--spice-text, #fff); outline-offset:2px; }
+    .sw-empty { color:var(--spice-subtext, #b3b3b3); padding:8px; }
+    .sw-footer { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+    .sw-dedupe { display:flex; align-items:center; gap:8px; font-size:14px; cursor:pointer;
+      color:var(--spice-subtext, #b3b3b3); }
+    .sw-dedupe input { accent-color:var(--spice-button, #1db954); }
+    .sw-actions { display:flex; align-items:center; gap:8px; }
+    .sw-btn { padding:12px 32px; border-radius:9999px; border:none; font-size:16px; font-weight:700; cursor:pointer;
+      background:transparent; color:var(--spice-subtext, #b3b3b3); }
+    .sw-btn:hover:not(:disabled) { transform:scale(1.04); color:var(--spice-text, #fff); }
+    .sw-btn-primary, .sw-btn-primary:hover:not(:disabled) { background:var(--spice-button, #1db954); color:var(--spice-main, #000); }
     .sw-btn:disabled { opacity:.5; cursor:default; }
   `;
 
-  // Name of a playlist that is not in the library (e.g. someone else's, not followed).
-  async function getPlaylistName(uri) {
+  const ICON = {
+    search: '<path d="M7 1.5a5.5 5.5 0 1 0 3.4 9.83l3.64 3.64 1.06-1.06-3.64-3.64A5.5 5.5 0 0 0 7 1.5zM3 7a4 4 0 1 1 8 0 4 4 0 0 1-8 0z"/>',
+    note: '<path d="M6 2v8.27A2.5 2.5 0 1 0 7.5 12.5V5H12V2z"/>',
+    check: '<path d="M6.2 12.3 2.4 8.5l1.1-1.1 2.7 2.7 6.3-6.3 1.1 1.1z"/>',
+  };
+  const svg = (paths) => `<svg viewBox="0 0 16 16" aria-hidden="true">${paths}</svg>`;
+
+  // Name, cover and owner of a playlist that is not in the library (e.g. someone else's, not followed).
+  async function getPlaylistInfo(uri) {
     try {
       const meta = await P.PlaylistAPI.getMetadata(uri);
-      if (meta?.name) return meta.name;
+      if (meta?.name) return { name: meta.name, image: coverUrl(meta.images), owner: ownerName(meta) };
     } catch {}
     try {
-      const res = await S.CosmosAsync.get(`https://api.spotify.com/v1/playlists/${base62(uri)}?fields=name`);
-      if (res?.name) return res.name;
+      const res = await S.CosmosAsync.get(`https://api.spotify.com/v1/playlists/${base62(uri)}?fields=name,images,owner`);
+      if (res?.name) return { name: res.name, image: coverUrl(res.images), owner: ownerName(res) };
     } catch {}
-    return uri;
+    return { name: uri, image: "", owner: "" };
   }
+
+  function cover(p) {
+    if (p.image) return el("img", { className: "sw-cover", src: p.image, alt: "", loading: "lazy" });
+    return el("div", { className: "sw-cover", innerHTML: svg(ICON.note) });
+  }
+
+  // "Playlist • Owner", with the folder in front when it is in one.
+  const subtitle = (p) => [p.folder || "Playlist", p.owner].filter(Boolean).join(" • ");
 
   async function openModal(preselected) {
     const library = await getLibraryPlaylists();
@@ -644,7 +698,7 @@
     const extra = await Promise.all(
       preselected
         .filter((uri) => !known.has(uri))
-        .map(async (uri) => ({ uri, name: await getPlaylistName(uri), folder: "not in library" }))
+        .map(async (uri) => ({ uri, folder: "Not in your library", ...(await getPlaylistInfo(uri)) }))
     );
 
     // Preselected first, the rest in library order
@@ -656,10 +710,12 @@
     ];
     const selected = new Set(preselected);
 
-    const search = el("input", { className: "sw-search", placeholder: "Search playlists…" });
+    const search = el("input", { className: "sw-search", placeholder: "Find a playlist" });
+    const searchBox = el("label", { className: "sw-searchbox", innerHTML: svg(ICON.search) }, search);
     const list = el("div", { className: "sw-list" });
     const dedupe = el("input", { type: "checkbox", checked: true });
-    const button = el("button", { className: "sw-btn" });
+    const cancel = el("button", { className: "sw-btn", textContent: "Cancel" });
+    const button = el("button", { className: "sw-btn sw-btn-primary" });
 
     const updateButton = () => {
       button.textContent = `Shuffle (${selected.size})`;
@@ -669,9 +725,10 @@
     const render = () => {
       const q = search.value.trim().toLowerCase();
       const rows = playlists
-        .filter((p) => p.name.toLowerCase().includes(q) || p.folder.toLowerCase().includes(q))
+        .filter((p) => p.name.toLowerCase().includes(q) || subtitle(p).toLowerCase().includes(q))
         .map((p) => {
-          const cb = el("input", { type: "checkbox", checked: selected.has(p.uri) });
+          // The real checkbox stays (keyboard, screen readers), the round check is drawn next to it.
+          const cb = el("input", { type: "checkbox", className: "sw-hidden", checked: selected.has(p.uri) });
           cb.addEventListener("change", () => {
             cb.checked ? selected.add(p.uri) : selected.delete(p.uri);
             updateButton();
@@ -680,16 +737,23 @@
             "label",
             { className: "sw-row" },
             cb,
-            el("span", { textContent: p.name }),
-            el("span", { className: "sw-folder", textContent: p.folder })
+            cover(p),
+            el(
+              "div",
+              { className: "sw-text" },
+              el("span", { className: "sw-name", textContent: p.name }),
+              el("span", { className: "sw-sub", textContent: subtitle(p) })
+            ),
+            el("span", { className: "sw-check", innerHTML: svg(ICON.check) })
           );
         });
       list.replaceChildren(
-        ...(rows.length ? rows : [el("div", { className: "sw-empty", textContent: "No matches" })])
+        ...(rows.length ? rows : [el("div", { className: "sw-empty", textContent: "No playlists found" })])
       );
     };
 
     search.addEventListener("input", render);
+    cancel.addEventListener("click", () => S.PopupModal.hide());
     button.addEventListener("click", async () => {
       button.disabled = true;
       try {
@@ -711,9 +775,14 @@
       "div",
       { className: "sw-wrap" },
       el("style", { textContent: STYLE }),
-      search,
+      searchBox,
       list,
-      el("div", { className: "sw-footer" }, el("label", {}, dedupe, " Remove duplicates"), button)
+      el(
+        "div",
+        { className: "sw-footer" },
+        el("label", { className: "sw-dedupe" }, dedupe, "Remove duplicates"),
+        el("div", { className: "sw-actions" }, cancel, button)
+      )
     );
 
     S.PopupModal.display({ title: "Shuffle with…", content, isLarge: true });
