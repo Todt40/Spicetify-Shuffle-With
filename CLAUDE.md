@@ -42,6 +42,7 @@ Measured on 1.3.12, also affects Shuffle+: after a shuffle, starting another pla
 - Verified fix: `PlayerAPI.removeFromQueue([{ uri, uid }])` with exactly those entries; Spotify then loads the new playlist.
 - `armCleanup(uris, before)` after every shuffle; a `songchange` listener waits 600 ms, and if the context changed or a non-mix track plays (that isn't `before`, i.e. the previous button) it removes entries from `_queue._queue.nextTracks` that are **ours AND flagged queued**. Strategies: `PlayerAPI.removeFromQueue` -> `Spicetify.removeFromQueue` -> `clearQueue` (only if everything queued is ours).
 - Measured after the Spotify update of 2026-12-11: Spotify only exposes part of a long queue in `nextTracks`. Removing 80 entries left 20 more of ours with new uids. `removeInRounds` therefore re-reads and removes again while each round makes progress; every removal strategy works on the entries left NOW, never on a list read earlier.
+- Each cleanup run works on the `leftovers` object it started with (passed as `armed` through `ourQueuedEntries`, `removeInRounds` and the removal strategies) and stops once a new shuffle replaced it (`superseded(armed)`); it only disarms if nothing newer is armed. Otherwise an old run could clear a newer mix's tracking and markers, or remove its addToQueue entries (CodeRabbit found the same race in the Shuffle+ PR).
 - Never touch unflagged entries (real tracks of the new playlist, even if they were in the mix) or the user's own queued tracks.
 
 ## Sidebar markers
@@ -63,4 +64,4 @@ Only one playlist can be Spotify's playing context. After a shuffle, `markMixed(
 - UI strings are English; the menu entry is "Shuffle with…".
 
 ## TODO / ideas
-See "TODO & ideas" in README.md (contribute the leftover fix to Shuffle+, weighting, more sources). An upstream PR to spicetify/cli is opened by the user by hand, never automatically.
+See "TODO & ideas" in README.md (weighting, more sources). The Shuffle+ leftover fix was submitted upstream by hand (fork: `../spicetify-cli`). An upstream PR to spicetify/cli is opened by the user by hand, never automatically.
