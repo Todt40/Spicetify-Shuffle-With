@@ -14,7 +14,8 @@ Custom Spicetify extension: right-click a playlist -> "Shuffle with…" -> modal
 - `manifest.json`: Spicetify Marketplace metadata (`main` points to `src/shuffle-with.js`, `preview` to `assets/preview.png`: the real dialog rendered with demo playlists, never real ones). The Marketplace finds the repo by the topic `spicetify-extensions`.
 
 ## Branches: never commit to `main` directly
-The Spicetify Marketplace serves `src/shuffle-with.js`, `README.md`, `manifest.json` and `assets/preview.png` straight from `main`, so **every push to `main` ships to all users immediately**, without a release.
+The Spicetify Marketplace serves `src/shuffle-with.js`, `README.md`, `manifest.json` and `assets/preview.png` straight from `main`, so **every push to `main` ships to all users**, without a release.
+- It is not instant: the extension is loaded through jsDelivr (`cdn.jsdelivr.net/gh/Todt40/Spicetify-Shuffle-With@main/...`), which caches branch files for up to 12 hours (`s-maxage=43200`, measured 2026-12-31). A broken push, and the fix for it, can therefore reach users hours later.
 - Every change or fix, however small, gets its own branch (`fix/...`, `feature/...`, `docs/...`) and a pull request.
 - Merge only when the `check` workflow is green, changes to the extension were tested in the real Spotify client, and the user agreed to the merge.
 - Version bumps go through the branch too; tag the merge commit on `main` afterwards.
