@@ -1,6 +1,6 @@
 {
   "name": "spicetify-shuffle-with",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "private": true,
   "description": "Spicetify extension: shuffle several playlists together into one queue",
   "license": "MIT",

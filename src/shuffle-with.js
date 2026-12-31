@@ -1,6 +1,6 @@
 // NAME: Shuffle With
 // AUTHOR: Todt40
-// VERSION: 2.2.0
+// VERSION: 2.2.1
 // DESCRIPTION: Right-click a playlist -> "Shuffle with…" -> pick more playlists -> one truly shuffled queue.
 
 (async function shuffleWith() {
@@ -375,7 +375,7 @@
   // ({ uri, uid }); Spotify then loads the new playlist normally. Only entries that are ours AND
   // flagged as queued are touched, so the new playlist's real tracks and the user's own queue stay.
 
-  // { uris: Set, context, before, cleaning } while a mix may linger. A new shuffle replaces the object;
+  // { uris: Set, context, session, before, cleaning } while a mix may linger. A new shuffle replaces the object;
   // a cleanup run keeps working on the object it started with and stops once it is superseded, so it
   // can never touch (or disarm) a newer mix.
   let leftovers = null;
@@ -404,8 +404,13 @@
     return Array.isArray(raw) ? raw.filter(isFlaggedQueued).length : queuedItems().length;
   };
 
+  // Spotify starts a new session whenever something is played, even the same playlist again. Skipping
+  // and queued songs keep the session (measured on 1.3.14).
+  const currentSessionId = () => P.PlayerAPI?.getState?.()?.sessionId;
+  const mixIsUpcoming = (armed) => (rawNext() ?? queuedItems()).some((t) => armed.uris.has(itemUri(t)));
+
   function armCleanup(uris, before) {
-    leftovers = { uris: new Set(uris), context: currentContextUri(), before, cleaning: false };
+    leftovers = { uris: new Set(uris), context: currentContextUri(), session: currentSessionId(), before, cleaning: false };
   }
   function disarmCleanup() {
     leftovers = null;
@@ -509,7 +514,11 @@
     const current = currentTrackUri();
     const contextChanged = currentContextUri() !== armed.context;
     const leftTheMix = !armed.uris.has(current) && current !== armed.before; // "before": the previous button
-    if (!contextChanged && !leftTheMix) return; // still listening to the mix
+    const session = currentSessionId();
+    const sessionKnown = !!armed.session && !!session;
+    const restarted = sessionKnown && session !== armed.session && current !== armed.before; // e.g. the same playlist again
+    const queuedSong = sessionKnown && session === armed.session && mixIsUpcoming(armed); // the mix goes on after it
+    if (!contextChanged && !restarted && (!leftTheMix || queuedSong)) return; // still listening to the mix
 
     clearMarks(); // the mix is over, even if removing its leftovers fails below
     armed.cleaning = true;

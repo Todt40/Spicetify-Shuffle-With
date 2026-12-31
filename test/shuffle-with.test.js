@@ -68,6 +68,7 @@ function fakeStorage() {
 //   "setQueue-stale-once"       the first setQueue is rejected with error 3 (outdated revision)
 //   "PlaylistAPI-once"          loading each playlist fails once in every strategy (prefetch fails)
 //   "flag-in-steps"             leftovers are flagged as queued in two steps (1 entry, the rest 300 ms later)
+//   "mix-flagged"               the mix is flagged as queued while it still plays (Spotify 1.3.14)
 // opts.sidebar: playlist URIs shown in the fake sidebar (enables the marker DOM)
 async function load(opts = {}) {
   const broken = new Set(opts.break ?? []);
@@ -84,6 +85,7 @@ async function load(opts = {}) {
   const songListeners = [];
   let applied = []; // the last list we put into the queue
   let context = "spotify:playlist:previous";
+  let session = 1; // Spotify starts a new one on every play, not for skips or queued songs
   let raced = false, contextDropped = false, staleDone = false;
   const failedOnce = new Set(), failedCosmos = new Set();
   const player = { data: { item: { uri: "spotify:track:old" } } };
@@ -152,7 +154,7 @@ async function load(opts = {}) {
           calls.push(`removeFromQueue ${items.length}`);
         },
         addToQueue: async (list) => fill(list.map((t) => t.uri), "PlayerAPI.addToQueue"),
-        getState: () => ({ sessionId: "session-1", context: { uri: context }, item: player.data.item }),
+        getState: () => ({ sessionId: `session-${session}`, context: { uri: context }, item: player.data.item }),
         async play(ctx, origin, opts) {
           if (broken.has("play")) throw new Error("PlayerAPI.play is not a function");
           calls.push(`play ${ctx.uri} at ${opts?.skipTo?.uri}`);
@@ -160,6 +162,7 @@ async function load(opts = {}) {
           // Starts asynchronously: the context plays from skipTo, followed by its own tracks.
           setTimeout(() => {
             context = ctx.uri;
+            session++;
             player.data.item = { uri: opts.skipTo.uri };
             setUpcoming(TRACKS[ctx.uri].map((t) => t.uri).filter((u) => u !== opts.skipTo.uri));
           }, 100);
@@ -189,7 +192,12 @@ async function load(opts = {}) {
               if (broken.has("setQueue-stale-once") && !staleDone) { staleDone = true; return { error: 3, reasons: "" }; }
               const uris = q.nextTracks.map((t) => t.contextTrack.uri).filter((u) => u !== "spotify:delimiter");
               // Applied asynchronously, like on Spotify 1.3.12. "silent": accepted but never applied.
-              if (!broken.has("setQueue-silent")) setTimeout(() => { applied = uris; setUpcoming(uris, () => ""); }, 150);
+              if (!broken.has("setQueue-silent")) setTimeout(() => {
+                applied = uris;
+                setUpcoming(uris, () => "");
+                // Spotify 1.3.14 flags the mix as queued right away, not only when it is carried over.
+                if (broken.has("mix-flagged")) upcoming = uris.map((uri) => ({ uri, uid: `q-${uri}`, queued: "true", mix: true }));
+              }, 150);
               return { error: 0, reasons: "" };
             },
           },
@@ -231,12 +239,14 @@ async function load(opts = {}) {
       pendingContext = null;
     }
   }
-  async function userStarts(playlistUri, firstTrack) {
-    const isNewContext = playlistUri !== context;
+  // With the same context it is only a songchange, unless restart is set.
+  async function userStarts(playlistUri, firstTrack, { restart = false } = {}) {
+    const isNewContext = restart || playlistUri !== context;
+    if (isNewContext) session++;
     context = playlistUri;
     player.data.item = { uri: firstTrack };
     if (isNewContext) {
-      const carried = upcoming.filter((e) => e.uid === "").map((e) => ({ uri: e.uri, uid: `q-${e.uri}`, queued: "true" }));
+      const carried = upcoming.filter((e) => e.uid === "" || e.mix).map((e) => ({ uri: e.uri, uid: `q-${e.uri}`, queued: "true" }));
       if (broken.has("flag-in-steps") && carried.length > 1) {
         // Like measured: Spotify first shows a few flagged entries, the rest shortly after.
         upcoming = carried.slice(0, 1);
@@ -406,6 +416,29 @@ test("setQueue leftovers carried into a new playlist are removed, so it loads no
   assert.deepEqual(x.upcoming, ["spotify:track:o2", "spotify:track:o3"], `upcoming: ${x.upcoming}`);
   assert.ok(x.calls.some((c) => c.startsWith("removeFromQueue")));
 });
+
+for (const [version, broken] of [["1.3.12", []], ["1.3.14", ["mix-flagged"]]]) {
+  test(`cleanup: a song the user queued does not end the mix (${version})`, async () => {
+    const x = await load({ sidebar: SIDEBAR, break: broken });
+    await x.shuffleAll();
+    const mixBefore = x.upcoming;
+    await x.userStarts(x.context, "spotify:track:mine"); // the queued song plays, same context and session
+    await new Promise((r) => setTimeout(r, 4000)); // longer than every wait in the cleanup
+    assert.deepEqual(x.upcoming, mixBefore, "the mix goes on");
+    assert.deepEqual([...x.window.shuffleWith.marked()], ["spotify:playlist:a", "spotify:playlist:b"], "markers stay");
+    await x.userStarts("spotify:playlist:other", "spotify:track:o1");
+    assert.deepEqual(x.upcoming, ["spotify:track:o2", "spotify:track:o3"], "leaving the mix still cleans up");
+    assert.deepEqual([...x.window.shuffleWith.marked()], []);
+  });
+
+  test(`cleanup: starting the same playlist again ends the mix (${version})`, async () => {
+    const x = await load({ break: broken });
+    await x.shuffleAll({ untick: ["spotify:playlist:z"] }); // the context is playlist a, which is part of the mix
+    await x.userStarts("spotify:playlist:a", "spotify:track:1", { restart: true });
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.deepEqual(x.upcoming, ["spotify:track:2", "spotify:local:x"]);
+  });
+}
 
 test("leftovers of the addToQueue fallback are removed, the user's own queued track stays", async () => {
   const x = await load({ break: ["setQueue-silent"] });
