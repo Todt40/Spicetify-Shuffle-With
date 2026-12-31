@@ -434,6 +434,8 @@ for (const [version, broken] of [["1.3.12", []], ["1.3.14", ["mix-flagged"]]]) {
   test(`cleanup: starting the same playlist again ends the mix (${version})`, async () => {
     const x = await load({ break: broken });
     await x.shuffleAll({ untick: ["spotify:playlist:z"] }); // the context is playlist a, which is part of the mix
+    // The first mix track can already be upcoming in playlist a, then the shuffle returns before setQueue is applied.
+    await new Promise((r) => setTimeout(r, 300));
     await x.userStarts("spotify:playlist:a", "spotify:track:1", { restart: true });
     await new Promise((r) => setTimeout(r, 1500));
     assert.deepEqual(x.upcoming, ["spotify:track:2", "spotify:local:x"]);
