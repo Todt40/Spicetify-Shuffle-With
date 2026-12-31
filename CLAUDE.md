@@ -11,7 +11,13 @@ Custom Spicetify extension: right-click a playlist -> "Shuffle with…" -> modal
 - `scripts/build-release.sh` + `release/README.md`: build `dist/shuffle-with-v<version>.zip` (extension, installers, LICENSE, short README). `release.yml` runs it on tags `v*` and publishes a GitHub release.
 - `scripts/upstream-api.sh` + `upstream/shuffle-plus.api.txt`: API surface of the official Shuffle+ and its snapshot.
 - `.github/workflows/check.yml` (syntax + tests), `.github/workflows/upstream-watch.yml` (weekly diff against Shuffle+, opens an issue labelled `upstream-change`), `.github/workflows/release.yml` (tag -> zip -> GitHub release).
-- `manifest.json`: Spicetify Marketplace metadata (`main` points to `src/shuffle-with.js`).
+- `manifest.json`: Spicetify Marketplace metadata (`main` points to `src/shuffle-with.js`, `preview` to `assets/preview.png`: the real dialog rendered with demo playlists, never real ones). The Marketplace finds the repo by the topic `spicetify-extensions`.
+
+## Branches: never commit to `main` directly
+The Spicetify Marketplace serves `src/shuffle-with.js`, `README.md`, `manifest.json` and `assets/preview.png` straight from `main`, so **every push to `main` ships to all users immediately**, without a release.
+- Every change or fix, however small, gets its own branch (`fix/...`, `feature/...`, `docs/...`) and a pull request.
+- Merge only when the `check` workflow is green, changes to the extension were tested in the real Spotify client, and the user agreed to the merge.
+- Version bumps go through the branch too; tag the merge commit on `main` afterwards.
 
 ## Commands
 ```
@@ -21,7 +27,7 @@ npm run install:win    # or install:unix; rerun after every change
 npm run upstream       # refresh the Shuffle+ snapshot
 npm run build          # release zip into dist/
 ```
-- Release: bump `// VERSION:` in `src/shuffle-with.js` **and** `package.json` (the build fails on mismatch), commit, `git tag vX.Y.Z && git push origin vX.Y.Z`.
+- Release: bump `// VERSION:` in `src/shuffle-with.js` **and** `package.json` (the build fails on mismatch) in a branch, merge the PR, then on the updated `main`: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 - Debugging: `spicetify enable-devtools`, then Ctrl+Shift+I in the client. Logs are prefixed `[shuffle-with]`. `shuffleWith.strategies()` in the console shows the strategy each step used last. Every shuffle logs `context: A -> B` and `playing <uri> (ours|NOT ours), context <uri>`.
 
 ## Architecture: strategies (self-healing)

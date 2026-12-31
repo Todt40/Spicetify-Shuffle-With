@@ -7,6 +7,8 @@
 
 Spotify can only shuffle one playlist at a time. *Shuffle With* adds an entry to the right-click menu that lets you combine any number of playlists from your library. All tracks are thrown together, shuffled with Fisher-Yates and replace your current queue.
 
+<img src="https://raw.githubusercontent.com/Todt40/Spicetify-Shuffle-With/main/assets/preview.png" alt="The Shuffle with… dialog with three of five demo playlists ticked" width="420">
+
 ## ✨ Features
 
 - **Right-click → "Shuffle with…"** on one or more selected playlists
@@ -16,7 +18,7 @@ Spotify can only shuffle one playlist at a time. *Shuffle With* adds an entry to
 - **Remove duplicates** (optional, on by default)
 - Works with **other people's playlists** that aren't saved in your library
 - Local files and unavailable tracks are skipped automatically
-- **Cleans up after itself:** start another playlist and the rest of the mix disappears from the queue (Spotify, and Shuffle+, would otherwise keep it). Tracks you queued yourself stay
+- **Cleans up after itself:** start another playlist and the rest of the mix disappears from the queue (Spotify would otherwise keep it). Tracks you queued yourself stay
 - Follows your **theme** through Spicetify's CSS variables
 - **Self-healing:** survives most Spotify updates without you touching anything (see below)
 
@@ -24,7 +26,7 @@ Spotify can only shuffle one playlist at a time. *Shuffle With* adds an entry to
 
 Spicetify extensions rely on Spotify's *internal* APIs, which change without notice. Instead of a single code path, Shuffle With keeps an ordered list of strategies for every step:
 
-| Step | 1st: what Shuffle+ uses | 2nd: older internal endpoint | 3rd: public Web API |
+| Step | 1st: preferred internal API | 2nd: older internal endpoint | 3rd: public Web API |
 |---|---|---|---|
 | Load library | `Platform.RootlistAPI` | `sp://core-playlist/v1/rootlist` | `/v1/me/playlists` (no folders) |
 | Load tracks | `Platform.PlaylistAPI` | `sp://core-playlist/v1/playlist/…/rows` | `/v1/playlists/{id}/tracks` |
@@ -45,7 +47,11 @@ spicetify backup apply
 
 Prerequisite: [Spicetify](https://spicetify.app/docs/getting-started) is installed and `spicetify apply` works.
 
-### From a release (recommended)
+### From the Marketplace
+
+Open **Marketplace** in Spotify, go to **Extensions**, search for *Shuffle With* and install it. If you installed it manually before, [uninstall](#uninstall) that copy first, otherwise it runs twice.
+
+### From a release
 
 1. Download `shuffle-with-vX.Y.Z.zip` from the [latest release](https://github.com/Todt40/Spicetify-Shuffle-With/releases/latest) and unzip it.
 2. **Windows:** double-click `install.cmd`. **Linux / macOS:** `sh install.sh`
@@ -114,6 +120,8 @@ spicetify-shuffle-with/
 │   ├── check.yml                 # CI: syntax check + tests
 │   ├── release.yml               # tag v* -> builds the zip and publishes a GitHub release
 │   └── upstream-watch.yml        # weekly: opens an issue when Shuffle+ changes
+├── assets/
+│   └── preview.png               # Marketplace preview (the real dialog with demo playlists)
 ├── manifest.json                 # Spicetify Marketplace metadata
 └── package.json                  # npm scripts only, no dependencies
 ```
