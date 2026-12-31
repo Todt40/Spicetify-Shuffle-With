@@ -144,7 +144,7 @@ npm run build          # build the release zip locally (dist/)
 ### TODO
 
 - [x] **Show every mixed playlist as playing.** Spotify only supports one playing context, so the right-clicked playlist gets Spotify's own highlight and the other mixed playlists get a small shuffle icon next to their name in the sidebar. It disappears when you start something else or shuffle again. If Spotify changes its sidebar, the icon simply doesn't show; the shuffle keeps working.
-- [x] **Contribute the leftover fix to Shuffle+.** Shuffle+ left the rest of its shuffle in the queue when you started another playlist (Spotify 1.3.12). A pull request with the cleanup (remove entries flagged `is_queued: "true"` with `PlayerAPI.removeFromQueue`, in rounds) was opened by hand at [spicetify/cli](https://github.com/spicetify/cli/pulls).
+- [x] **Contribute the leftover fix to Shuffle+.** Shuffle+ left the rest of its shuffle in the queue when you started another playlist (Spotify 1.3.12). The [pull request](https://github.com/spicetify/cli/pull/4093) was closed without being merged; Spicetify 2.47.0 then reworked Shuffle+ itself.
 
 ### Ideas
 
